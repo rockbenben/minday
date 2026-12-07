@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_PRESETS,
+  commonAiPresets,
+  presetMatchesUrl,
   reconcileThinking,
   resolveThinkingSpec,
   toDockerHostUrl,
@@ -8,11 +10,15 @@ import {
 } from '../src/shared/aiCatalog.js';
 
 describe('aiCatalog adapter', () => {
-  it('places Google AI Studio (gemini-openai) first and filters hidden presets by default', () => {
+  it('places Google AI Studio first, exposes full catalog, and filters hidden presets by default', () => {
     expect(AI_PRESETS[0]?.providerKey).toBe('gemini-openai');
     expect(AI_PRESETS.some((p) => p.protocol === 'anthropic')).toBe(true);
+    expect(AI_PRESETS.some((p) => p.providerKey === 'openrouter')).toBe(true);
+    expect(AI_PRESETS.some((p) => p.providerKey === 'siliconflow')).toBe(true);
+    expect(AI_PRESETS.some((p) => p.label.includes('Ollama'))).toBe(true);
 
     const normal = visibleAiPresets(false);
+    expect(normal.length).toBeGreaterThanOrEqual(30);
     expect(normal.some((p) => p.hidden)).toBe(false);
 
     const all = visibleAiPresets(true);
@@ -21,6 +27,16 @@ describe('aiCatalog adapter', () => {
     const hiddenPreset = all.find((p) => p.hidden)!;
     const keptWhenSelected = visibleAiPresets(false, hiddenPreset.url);
     expect(keptWhenSelected.some((p) => p.providerKey === hiddenPreset.providerKey)).toBe(true);
+  });
+
+  it('keeps commonAiPresets chip order strictly stable when switching currentUrl and matches regional endpoints', () => {
+    const first = commonAiPresets(false, 'https://generativelanguage.googleapis.com/v1beta/openai', [], 14);
+    const second = commonAiPresets(false, 'https://api.deepseek.com/v1', [], 14);
+    expect(first.map((p) => p.providerKey)).toEqual(second.map((p) => p.providerKey));
+
+    const qwen = AI_PRESETS.find((p) => p.providerKey === 'qwen')!;
+    expect(qwen.allEndpoints?.length).toBeGreaterThan(1);
+    expect(presetMatchesUrl(qwen, 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1')).toBe(true);
   });
 
   it('defaults background thinking to off when disableable, and low when cannot disable', () => {

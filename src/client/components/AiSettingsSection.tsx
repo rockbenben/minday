@@ -24,6 +24,7 @@ import {
   findEndpointByBase,
   isLoopbackUrl,
   modelSuggestionsFor,
+  presetMatchesUrl,
   reconcileThinking,
   resolveThinkingSpec,
   sameEndpoint,
@@ -70,6 +71,7 @@ export function AiSettingsSection({
   onChange,
 }: AiSettingsSectionProps) {
   const [testing, setTesting] = useState(false);
+  const [showAllChips, setShowAllChips] = useState(false);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -83,17 +85,14 @@ export function AiSettingsSection({
     model: '',
   };
 
-  const configuredUrls = Object.values(draft.endpoints)
-    .map((e) => e.baseUrl)
-    .filter(Boolean);
-
-  const topPresets = commonAiPresets(
-    draft.showCodingPlans,
-    rec.baseUrl || undefined,
-    configuredUrls,
-    10,
-  );
   const allVisible = visibleAiPresets(draft.showCodingPlans, rec.baseUrl || undefined);
+  const shownPresets = showAllChips
+    ? allVisible
+    : commonAiPresets(draft.showCodingPlans, rec.baseUrl || undefined, [], 14);
+
+  const activePreset = rec.baseUrl
+    ? allVisible.find((p) => presetMatchesUrl(p, rec.baseUrl))
+    : undefined;
   const resources = endpointResourcesFor(rec.baseUrl, rec.protocol);
   const modelOptions = modelSuggestionsFor(rec.baseUrl);
   const thinkingSpec = resolveThinkingSpec(rec.baseUrl, rec.model, rec.protocol);
@@ -146,11 +145,17 @@ export function AiSettingsSection({
 
   const handleBaseUrlChange = (val: string) => {
     const trimmed = val;
-    const hit = findEndpointByBase(draft.endpoints, { url: trimmed, base: trimmed });
-    if (hit && hit.id !== draft.activeProviderId) {
-      onChange({ ...draft, activeProviderId: hit.id });
-      setTestResult(null);
-      return;
+    const matchedPreset = trimmed.trim()
+      ? allVisible.find((p) => presetMatchesUrl(p, trimmed))
+      : undefined;
+
+    if (!matchedPreset) {
+      const hit = findEndpointByBase(draft.endpoints, { url: trimmed, base: trimmed });
+      if (hit && hit.id !== draft.activeProviderId) {
+        onChange({ ...draft, activeProviderId: hit.id });
+        setTestResult(null);
+        return;
+      }
     }
 
     const synced = reconcileThinking(trimmed, rec.model, rec.thinking, true, rec.protocol);
@@ -162,7 +167,7 @@ export function AiSettingsSection({
       ...synced,
     };
 
-    if (draft.activeProviderId.startsWith('custom:')) {
+    if (draft.activeProviderId.startsWith('custom:') && !matchedPreset) {
       const nextId = trimmed.trim() ? customEndpointId(trimmed) : 'custom:';
       const rest = { ...draft.endpoints };
       delete rest[draft.activeProviderId];
@@ -246,12 +251,14 @@ export function AiSettingsSection({
       })),
   })).filter((g) => g.options.length > 0);
 
+  const isCustomActive =
+    draft.activeProviderId.startsWith('custom:') &&
+    !AI_PRESETS.some((p) => presetMatchesUrl(p, rec.baseUrl));
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium text-zinc-200">
-          AI 服务商（同步自 web-tools-by-ai 目录）
-        </div>
+        <div className="text-sm font-medium text-zinc-200">AI 服务商</div>
         {resources && (
           <div className="flex items-center gap-3 text-xs">
             {resources.docs && (
@@ -278,10 +285,28 @@ export function AiSettingsSection({
         )}
       </div>
 
-      {/* 常用厂商芯片 */}
-      <div className="flex flex-wrap gap-1.5">
-        {topPresets.map((p) => {
-          const isPicked = Boolean(rec.baseUrl && sameEndpoint(rec.baseUrl, p.url));
+      <div className="flex items-center gap-2">
+        <Select
+          showSearch
+          placeholder={`搜索或选择全部服务商（共 ${allVisible.length} 家）`}
+          className="flex-1 min-w-0"
+          value={activePreset?.providerKey}
+          options={selectorGroups}
+          optionFilterProp="label"
+          onChange={(key) => {
+            const found = allVisible.find((p) => p.providerKey === key);
+            if (found) pickPreset(found);
+          }}
+        />
+        <Button type={isCustomActive ? 'primary' : 'dashed'} onClick={pickCustomBlank}>
+          自定义
+        </Button>
+      </div>
+
+      {/* 固定顺序的服务商芯片：点击不重排、不跳动 */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {shownPresets.map((p) => {
+          const isPicked = Boolean(rec.baseUrl && presetMatchesUrl(p, rec.baseUrl));
           const hasStored = Boolean(findEndpointByBase(draft.endpoints, p)?.rec.apiKey);
           return (
             <Tag.CheckableTag
@@ -295,31 +320,25 @@ export function AiSettingsSection({
             </Tag.CheckableTag>
           );
         })}
-        <Tag.CheckableTag
-          checked={draft.activeProviderId.startsWith('custom:') && !AI_PRESETS.some((p) => sameEndpoint(p.url, rec.baseUrl))}
-          onChange={pickCustomBlank}
-          className="!m-0 !px-2.5 !py-1 !rounded-lg !text-xs border border-zinc-800"
-        >
-          自定义端点
-        </Tag.CheckableTag>
+        {allVisible.length > 14 && (
+          <Button
+            size="small"
+            type="link"
+            className="!px-1.5 !text-xs"
+            onClick={() => setShowAllChips((v) => !v)}
+          >
+            {showAllChips ? '收起' : `展开全部（${allVisible.length} 家）`}
+          </Button>
+        )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <div>
-          <div className="mb-1 text-xs text-zinc-400">更多厂商目录</div>
-          <Select
-            showSearch
-            placeholder="从全量目录快速切换..."
-            className="w-full"
-            value={
-              allVisible.find((p) => sameEndpoint(p.url, rec.baseUrl))?.providerKey
-            }
-            options={selectorGroups}
-            optionFilterProp="label"
-            onChange={(key) => {
-              const found = allVisible.find((p) => p.providerKey === key);
-              if (found) pickPreset(found);
-            }}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="sm:col-span-2">
+          <div className="mb-1 text-xs text-zinc-400">接口地址（Base URL 或完整端点）</div>
+          <Input
+            placeholder="https://api.openai.com/v1"
+            value={rec.baseUrl}
+            onChange={(e) => handleBaseUrlChange(e.target.value)}
           />
         </div>
         <div>
@@ -331,20 +350,31 @@ export function AiSettingsSection({
             optionType="button"
             options={[
               { label: 'OpenAI 兼容', value: 'openai' },
-              { label: 'Anthropic 原生', value: 'anthropic' },
+              { label: 'Anthropic', value: 'anthropic' },
             ]}
           />
         </div>
       </div>
 
-      <div>
-        <div className="mb-1 text-xs text-zinc-400">接口地址（Base URL 或完整端点）</div>
-        <Input
-          placeholder="https://api.openai.com/v1"
-          value={rec.baseUrl}
-          onChange={(e) => handleBaseUrlChange(e.target.value)}
-        />
-      </div>
+      {activePreset?.allEndpoints && activePreset.allEndpoints.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-zinc-500">区域/线路：</span>
+          {activePreset.allEndpoints.map((ep) => {
+            const activeRegion =
+              sameEndpoint(rec.baseUrl, ep.url) || sameEndpoint(rec.baseUrl, ep.baseUrl);
+            return (
+              <Tag.CheckableTag
+                key={ep.url}
+                checked={activeRegion}
+                onChange={() => handleBaseUrlChange(ep.baseUrl)}
+                className="!m-0 !text-[11px] border border-zinc-800"
+              >
+                {ep.label}
+              </Tag.CheckableTag>
+            );
+          })}
+        </div>
+      )}
 
       {inDocker && isLoopbackUrl(rec.baseUrl) && (
         <Alert
@@ -371,7 +401,10 @@ export function AiSettingsSection({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
           <div className="mb-1 text-xs text-zinc-400">
-            API Key {resources?.keyOptional || (rec.baseUrl && isLoopbackUrl(rec.baseUrl)) ? '（该服务免密钥/可选）' : ''}
+            API Key{' '}
+            {resources?.keyOptional || (rec.baseUrl && isLoopbackUrl(rec.baseUrl))
+              ? '（该服务免密钥/可选）'
+              : ''}
           </div>
           <Input.Password
             placeholder={
@@ -390,12 +423,20 @@ export function AiSettingsSection({
               value: m.value,
               label: `${m.label} (${m.value})`,
             }))}
-            filterOption={(input, option) =>
-              String(option?.value ?? '').toLowerCase().includes(input.toLowerCase()) ||
-              String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-            }
+            filterOption={(input, option) => {
+              const q = input.trim().toLowerCase();
+              if (!q) return true;
+              // 若当前输入框正好等于某项预置模型 ID，展开下拉时保留全部候选方便用户切换
+              if (modelOptions.some((m) => m.value.toLowerCase() === q)) {
+                return true;
+              }
+              return (
+                String(option?.value ?? '').toLowerCase().includes(q) ||
+                String(option?.label ?? '').toLowerCase().includes(q)
+              );
+            }}
             onChange={handleModelChange}
-            placeholder="选择目录推荐模型或手填模型 ID"
+            placeholder="选择推荐模型或手填模型 ID"
           />
         </div>
       </div>
@@ -437,7 +478,7 @@ export function AiSettingsSection({
             onChange={(checked) => onChange({ ...draft, showCodingPlans: checked })}
           />
           <span className="text-xs text-zinc-400">
-            显示订阅套餐节点（注意：部分厂商禁止非编码工具调用套餐端点）
+            显示订阅套餐节点（部分厂商禁止非编码工具调用套餐端点）
           </span>
         </div>
 

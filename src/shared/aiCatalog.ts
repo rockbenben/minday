@@ -33,6 +33,7 @@ export interface AiPreset {
   hidden?: boolean;
   docs?: string;
   apiKeyUrl?: string;
+  allEndpoints?: readonly CatalogEndpoint[];
 }
 
 const DISPLAY_NAME: Record<string, string> = {
@@ -90,6 +91,7 @@ function toPreset(
   endpoint: CatalogEndpoint,
   provider: CatalogProvider,
   providerKey: string,
+  allEndpoints?: readonly CatalogEndpoint[],
 ): AiPreset {
   const protocol: AiProtocol = isSupportedProtocol(provider.protocol) ? provider.protocol : 'openai';
   return {
@@ -104,6 +106,7 @@ function toPreset(
     ...(provider.hidden ? { hidden: true as const } : {}),
     ...(endpoint.docs ?? provider.docs ? { docs: endpoint.docs ?? provider.docs } : {}),
     ...(provider.apiKeyUrl ? { apiKeyUrl: provider.apiKeyUrl } : {}),
+    ...(allEndpoints && allEndpoints.length > 1 ? { allEndpoints } : {}),
   };
 }
 
@@ -121,32 +124,42 @@ const otherPresets: AiPreset[] = PROVIDER_CATALOG.flatMap((p) => {
   if (p.endpoints.length > 1 && p.endpoints.every((e) => Boolean(e.docs))) {
     return p.endpoints.map((e) => toPreset(e.label, e, p, customEndpointId(e.url)));
   }
-  return [toPreset(DISPLAY_NAME[p.key] ?? p.label, p.endpoints[0]!, p, p.key)];
+  return [toPreset(DISPLAY_NAME[p.key] ?? p.label, p.endpoints[0]!, p, p.key, p.endpoints)];
 });
 
 export const AI_PRESETS: readonly AiPreset[] = [googlePreset, ...otherPresets];
 
+export function presetMatchesUrl(preset: AiPreset, url: string): boolean {
+  if (!url.trim()) return false;
+  const candidates = [url, ...(isLocalHostUrl(url) ? [url.replace(/host\.docker\.internal/i, '127.0.0.1')] : [])];
+  if (candidates.some((u) => sameEndpoint(preset.url, u) || sameEndpoint(preset.base, u))) {
+    return true;
+  }
+  if (preset.allEndpoints) {
+    return preset.allEndpoints.some((e) =>
+      candidates.some((u) => sameEndpoint(e.url, u) || sameEndpoint(e.baseUrl, u)),
+    );
+  }
+  return false;
+}
+
 export function visibleAiPresets(showHidden: boolean, currentUrl?: string): readonly AiPreset[] {
   if (showHidden) return AI_PRESETS;
-  return AI_PRESETS.filter((p) => !p.hidden || (currentUrl !== undefined && sameEndpoint(p.url, currentUrl)));
+  return AI_PRESETS.filter((p) => !p.hidden || (currentUrl !== undefined && presetMatchesUrl(p, currentUrl)));
 }
 
 export function commonAiPresets(
   showHidden: boolean,
   currentUrl: string | undefined,
-  configuredUrls: readonly string[],
-  limit = 10,
+  _configuredUrls: readonly string[],
+  limit = 14,
 ): readonly AiPreset[] {
   const all = visibleAiPresets(showHidden, currentUrl);
-  const rank = (p: AiPreset): number => {
-    if (currentUrl && sameEndpoint(p.url, currentUrl)) return 0;
-    if (configuredUrls.some((u) => sameEndpoint(p.url, u))) return 1;
-    return 2;
-  };
-  const head = [...all].sort((a, b) => rank(a) - rank(b)).slice(0, limit);
-  if (currentUrl && !head.some((p) => sameEndpoint(p.url, currentUrl))) {
-    const current = all.find((p) => sameEndpoint(p.url, currentUrl));
-    if (current) head.unshift(current);
+  // 保持固定目录顺序，点击切换时不重排芯片位置，防止布局跳动
+  const head = all.slice(0, limit);
+  if (currentUrl && !head.some((p) => presetMatchesUrl(p, currentUrl))) {
+    const current = all.find((p) => presetMatchesUrl(p, currentUrl));
+    if (current) head.push(current);
   }
   return head;
 }
@@ -223,11 +236,21 @@ export function endpointResourcesFor(
 
 export function findEndpointByBase(
   endpoints: Record<string, AiEndpoint>,
-  target: { url: string; base?: string },
+  target: { url: string; base?: string; allEndpoints?: readonly CatalogEndpoint[]; providerKey?: string },
 ): { id: string; rec: AiEndpoint } | undefined {
+  if (target.providerKey && endpoints[target.providerKey]) {
+    return { id: target.providerKey, rec: endpoints[target.providerKey]! };
+  }
   for (const [id, rec] of Object.entries(endpoints)) {
     if (sameEndpoint(rec.baseUrl, target.url)) return { id, rec };
     if (target.base && sameEndpoint(rec.baseUrl, target.base)) return { id, rec };
+    if (
+      target.allEndpoints?.some(
+        (e) => sameEndpoint(rec.baseUrl, e.url) || sameEndpoint(rec.baseUrl, e.baseUrl),
+      )
+    ) {
+      return { id, rec };
+    }
   }
   return undefined;
 }
