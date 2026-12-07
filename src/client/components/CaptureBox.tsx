@@ -1,0 +1,189 @@
+import { useRef, useState } from 'react';
+import { Button, Input, Tooltip } from 'antd';
+import {
+  BellOutlined,
+  HistoryOutlined,
+  LoadingOutlined,
+  SendOutlined,
+  SettingOutlined,
+  SyncOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
+import type { SyncState } from '../../shared/types.js';
+
+interface CaptureBoxProps {
+  syncState: SyncState;
+  onSubmitLog: (content: string) => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onOpenReviews: () => void;
+  onOpenLogs: () => void;
+  onOpenSettings: () => void;
+}
+
+export function CaptureBox({
+  syncState,
+  onSubmitLog,
+  onSyncNow,
+  onOpenReviews,
+  onOpenLogs,
+  onOpenSettings,
+}: CaptureBoxProps) {
+  const [text, setText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleSend = async () => {
+    const content = text.trim();
+    if (!content || submitting) return;
+    setSubmitting(true);
+    try {
+      await onSubmitLog(content);
+      setText('');
+      setJustSaved(true);
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = setTimeout(() => setJustSaved(false), 1800);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const renderStatusPill = () => {
+    if (!syncState.ai_configured) {
+      return (
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
+        >
+          <WarningOutlined />
+          <span>未配置 AI · 去设置</span>
+        </button>
+      );
+    }
+    if (syncState.is_processing) {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300">
+          <LoadingOutlined spin />
+          <span>整理中...</span>
+        </span>
+      );
+    }
+    if (syncState.failed_count > 0) {
+      return (
+        <Tooltip title={syncState.last_error || '整理失败，点击立即重试'}>
+          <button
+            type="button"
+            onClick={() => void onSyncNow()}
+            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
+          >
+            <WarningOutlined />
+            <span>{syncState.failed_count} 条整理失败 · 点击重试</span>
+          </button>
+        </Tooltip>
+      );
+    }
+    if (syncState.pending_count > 0) {
+      return (
+        <button
+          type="button"
+          onClick={() => void onSyncNow()}
+          className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-300 transition cursor-pointer"
+        >
+          <SyncOutlined />
+          <span>{syncState.pending_count} 条待整理 · 立即整理</span>
+        </button>
+      );
+    }
+    if (justSaved) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300">
+          已记下
+        </span>
+      );
+    }
+    return null;
+  };
+
+  return (
+    <header className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
+          <h1 className="text-base font-medium tracking-tight text-zinc-100 m-0">
+            流记
+          </h1>
+          {renderStatusPill()}
+        </div>
+        <div className="flex items-center gap-1">
+          <Tooltip title="助理简报">
+            <Button
+              type="text"
+              size="small"
+              icon={<BellOutlined />}
+              onClick={onOpenReviews}
+              className="text-zinc-400 hover:text-zinc-100"
+            >
+              <span className="hidden sm:inline">简报</span>
+            </Button>
+          </Tooltip>
+          <Tooltip title="原始记录流">
+            <Button
+              type="text"
+              size="small"
+              icon={<HistoryOutlined />}
+              onClick={onOpenLogs}
+              className="text-zinc-400 hover:text-zinc-100"
+            >
+              <span className="hidden sm:inline">记录流</span>
+            </Button>
+          </Tooltip>
+          <Tooltip title="设置">
+            <Button
+              type="text"
+              size="small"
+              icon={<SettingOutlined />}
+              onClick={onOpenSettings}
+              className="text-zinc-400 hover:text-zinc-100"
+            >
+              <span className="hidden sm:inline">设置</span>
+            </Button>
+          </Tooltip>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-3 focus-within:border-zinc-600 transition-colors">
+        <Input.TextArea
+          autoFocus
+          variant="borderless"
+          autoSize={{ minRows: 2, maxRows: 6 }}
+          placeholder="想到什么就记下来，碎碎念、进展或待办都交给 AI..."
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          className="text-sm text-zinc-100 placeholder:text-zinc-500 resize-none !px-1"
+        />
+        <div className="mt-2 flex items-center justify-between px-1">
+          <span className="text-[11px] text-zinc-500">
+            Ctrl / Cmd + Enter 发送 · 纯文本流无需选分类
+          </span>
+          <Button
+            type="primary"
+            size="small"
+            icon={<SendOutlined />}
+            loading={submitting}
+            disabled={!text.trim()}
+            onClick={() => void handleSend()}
+          >
+            记下
+          </Button>
+        </div>
+      </div>
+    </header>
+  );
+}

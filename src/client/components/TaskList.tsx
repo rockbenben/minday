@@ -1,0 +1,241 @@
+import { useState } from 'react';
+import { Button, Empty, Tag } from 'antd';
+import {
+  CheckOutlined,
+  ClockCircleOutlined,
+  CloseOutlined,
+  DownOutlined,
+  RightOutlined,
+  RollbackOutlined,
+  StopOutlined,
+} from '@ant-design/icons';
+import type { TaskAction, TaskItem, TaskStatus } from '../../shared/types.js';
+
+interface TaskListProps {
+  today: string;
+  activeTasks: TaskItem[];
+  snoozedTasks: TaskItem[];
+  archivedTasks: TaskItem[];
+  hasAnyTasks: boolean;
+  onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
+}
+
+const ARCHIVE_STATUS_LABEL: Record<TaskStatus, { text: string; color: string }> = {
+  active: { text: '活跃', color: 'default' },
+  done: { text: '已完成', color: 'success' },
+  dropped: { text: '已放弃', color: 'default' },
+  snoozed: { text: '已延后', color: 'processing' },
+  ignored: { text: '误识别', color: 'default' },
+};
+
+export function TaskList({
+  today,
+  activeTasks,
+  snoozedTasks,
+  archivedTasks,
+  hasAnyTasks,
+  onAction,
+}: TaskListProps) {
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [showFolded, setShowFolded] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const run = async (task: TaskItem, action: TaskAction) => {
+    const key = `${task.id}:${action}`;
+    setBusyKey(key);
+    try {
+      await onAction(task, action);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const foldedCount = snoozedTasks.length + archivedTasks.length;
+
+  return (
+    <div className="space-y-6">
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400 m-0">
+            其余活跃事项 {activeTasks.length > 0 ? `(${activeTasks.length})` : ''}
+          </h2>
+        </div>
+
+        {activeTasks.length === 0 ? (
+          !hasAnyTasks ? (
+            <div className="rounded-xl border border-dashed border-zinc-800 py-8">
+              <Empty
+                description="还没有任务，在上方输入框随便记点什么吧"
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              />
+            </div>
+          ) : (
+            <div className="text-xs text-zinc-500 py-2">暂无其他活跃任务</div>
+          )
+        ) : (
+          <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-[#141417]">
+            {activeTasks.map((task) => {
+              const expanded = expandedId === task.id;
+              const overdue = Boolean(task.due_date && task.due_date < today);
+              return (
+                <div key={task.id} className="group px-3.5 py-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div
+                      className="min-w-0 flex-1 cursor-pointer"
+                      onClick={() => setExpandedId(expanded ? null : task.id)}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm text-zinc-200">{task.title}</span>
+                        {task.due_date && (
+                          <Tag
+                            color={overdue ? 'error' : 'default'}
+                            className="!m-0 text-[11px]"
+                          >
+                            {task.due_date}
+                          </Tag>
+                        )}
+                        {task.mention_count >= 2 && (
+                          <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1 shrink-0 sm:opacity-70 sm:group-hover:opacity-100 transition-opacity">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<CheckOutlined />}
+                        loading={busyKey === `${task.id}:complete`}
+                        onClick={() => void run(task, 'complete')}
+                        className="text-emerald-400 hover:text-emerald-300"
+                      >
+                        完成
+                      </Button>
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<ClockCircleOutlined />}
+                        loading={busyKey === `${task.id}:snooze_3d`}
+                        onClick={() => void run(task, 'snooze_3d')}
+                        className="text-zinc-400"
+                      >
+                        推迟3天
+                      </Button>
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<CloseOutlined />}
+                        loading={busyKey === `${task.id}:drop`}
+                        onClick={() => void run(task, 'drop')}
+                        className="text-zinc-500"
+                      >
+                        放弃
+                      </Button>
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<StopOutlined />}
+                        loading={busyKey === `${task.id}:ignore`}
+                        onClick={() => void run(task, 'ignore')}
+                        className="text-zinc-500"
+                      >
+                        误识别
+                      </Button>
+                    </div>
+                  </div>
+
+                  {expanded && (
+                    <div className="mt-2 space-y-1.5 border-t border-zinc-800/70 pt-2 text-xs text-zinc-400">
+                      {task.context ? (
+                        <div className="whitespace-pre-wrap">{task.context}</div>
+                      ) : (
+                        <div className="text-zinc-500">暂无补充上下文</div>
+                      )}
+                      {task.source_log_content && (
+                        <div className="rounded bg-zinc-900/80 px-2.5 py-1.5 text-[11px] text-zinc-500">
+                          来源：{task.source_log_content}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {foldedCount > 0 && (
+        <section>
+          <button
+            type="button"
+            onClick={() => setShowFolded(!showFolded)}
+            className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition cursor-pointer bg-transparent border-0 p-0"
+          >
+            {showFolded ? <DownOutlined /> : <RightOutlined />}
+            <span>
+              已延后（{snoozedTasks.length}）与近期归档（{archivedTasks.length}）
+            </span>
+          </button>
+
+          {showFolded && (
+            <div className="mt-2.5 space-y-1.5 rounded-xl border border-zinc-800/80 bg-[#111114] p-3">
+              {snoozedTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="flex items-center justify-between gap-2 py-1 text-xs"
+                >
+                  <div className="min-w-0 flex items-center gap-2">
+                    <Tag color="processing" className="!m-0 text-[11px]">
+                      延后至 {task.snooze_until}
+                    </Tag>
+                    <span className="text-zinc-300 truncate">{task.title}</span>
+                  </div>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<RollbackOutlined />}
+                    loading={busyKey === `${task.id}:restore`}
+                    onClick={() => void run(task, 'restore')}
+                    className="text-zinc-400 shrink-0"
+                  >
+                    恢复
+                  </Button>
+                </div>
+              ))}
+
+              {archivedTasks.map((task) => {
+                const badge = ARCHIVE_STATUS_LABEL[task.status];
+                return (
+                  <div
+                    key={task.id}
+                    className="flex items-center justify-between gap-2 py-1 text-xs"
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <Tag color={badge.color} className="!m-0 text-[11px]">
+                        {badge.text}
+                      </Tag>
+                      <span className="text-zinc-500 line-through truncate">
+                        {task.title}
+                      </span>
+                    </div>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<RollbackOutlined />}
+                      loading={busyKey === `${task.id}:restore`}
+                      onClick={() => void run(task, 'restore')}
+                      className="text-zinc-500 shrink-0"
+                    >
+                      恢复
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

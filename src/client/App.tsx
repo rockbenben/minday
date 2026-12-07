@@ -1,0 +1,280 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, ConfigProvider, message, theme } from 'antd';
+import { RollbackOutlined } from '@ant-design/icons';
+import { api, setUnauthorizedHandler } from './api.js';
+import { CaptureBox } from './components/CaptureBox.js';
+import { FocusSection } from './components/FocusSection.js';
+import { LogDrawer } from './components/LogDrawer.js';
+import { LoginView } from './components/LoginView.js';
+import { ReviewBanner, ReviewDrawer } from './components/ReviewBanner.js';
+import { SettingsDrawer } from './components/SettingsDrawer.js';
+import { TaskList } from './components/TaskList.js';
+import { ZombieSection } from './components/ZombieSection.js';
+import type { DashboardResponse, TaskAction, TaskItem } from '../shared/types.js';
+
+const ACTION_LABEL: Record<TaskAction, string> = {
+  complete: '已完成',
+  snooze_3d: '已推迟3天',
+  snooze_7d: '已推迟一周',
+  drop: '已放弃',
+  ignore: '已标为误识别',
+  restore: '已恢复活跃',
+};
+
+function Workbench() {
+  const [authState, setAuthState] = useState<'checking' | 'login' | 'ready'>('checking');
+  const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
+  const [reviewsOpen, setReviewsOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [undoItem, setUndoItem] = useState<{ taskId: string; title: string; label: string } | null>(
+    null,
+  );
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [msgApi, contextHolder] = message.useMessage();
+
+  const fetchDashboard = useCallback(async () => {
+    try {
+      const data = await api.getDashboard();
+      setDashboard(data);
+    } catch (err) {
+      if ((err as { status?: number }).status !== 401) {
+        msgApi.error((err as Error).message);
+      }
+    }
+  }, [msgApi]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthState('login');
+      setDashboard(null);
+    });
+    void api
+      .getMe()
+      .then((me) => {
+        if (me.authenticated || !me.authRequired) {
+          setAuthState('ready');
+          void fetchDashboard();
+        } else {
+          setAuthState('login');
+        }
+      })
+      .catch(() => setAuthState('login'));
+  }, [fetchDashboard]);
+
+  // 仅当队列中有待整理或正在整理的日志时开启 2s 按需短轮询
+  useEffect(() => {
+    if (authState !== 'ready' || !dashboard) return;
+    const active =
+      dashboard.sync_state.is_processing ||
+      (dashboard.sync_state.ai_configured && dashboard.sync_state.pending_count > 0);
+    if (!active) return;
+
+    const timer = setInterval(() => {
+      void fetchDashboard();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [
+    authState,
+    dashboard?.sync_state.is_processing,
+    dashboard?.sync_state.pending_count,
+    dashboard?.sync_state.ai_configured,
+    fetchDashboard,
+  ]);
+
+  useEffect(() => {
+    if (authState !== 'ready') return;
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchDashboard();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [authState, fetchDashboard]);
+
+  const handleSubmitLog = async (content: string) => {
+    await api.createLog(content);
+    await fetchDashboard();
+  };
+
+  const handleSyncNow = async () => {
+    try {
+      await api.syncNow();
+      await fetchDashboard();
+    } catch (err) {
+      msgApi.error((err as Error).message);
+      await fetchDashboard();
+    }
+  };
+
+  const handleTaskAction = async (task: TaskItem, action: TaskAction) => {
+    try {
+      await api.taskAction(task.id, action);
+      await fetchDashboard();
+      if (action !== 'restore') {
+        if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+        setUndoItem({
+          taskId: task.id,
+          title: task.title,
+          label: ACTION_LABEL[action],
+        });
+        undoTimerRef.current = setTimeout(() => setUndoItem(null), 5000);
+      } else {
+        setUndoItem(null);
+      }
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    }
+  };
+
+  const handleDismissReview = async (id: number) => {
+    await api.markReviewRead(id);
+    await fetchDashboard();
+  };
+
+  if (authState === 'checking') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#09090b] text-xs text-zinc-500">
+        正在加载...
+      </div>
+    );
+  }
+
+  if (authState === 'login') {
+    return (
+      <LoginView
+        onSuccess={() => {
+          setAuthState('ready');
+          void fetchDashboard();
+        }}
+      />
+    );
+  }
+
+  const syncState = dashboard?.sync_state ?? {
+    pending_count: 0,
+    failed_count: 0,
+    last_error: null,
+    is_processing: false,
+    ai_configured: true,
+  };
+
+  const hasAnyTasks = Boolean(
+    dashboard &&
+      (dashboard.focus_tasks.length > 0 ||
+        dashboard.zombie_tasks.length > 0 ||
+        dashboard.active_tasks.length > 0 ||
+        dashboard.snoozed_tasks.length > 0 ||
+        dashboard.archived_tasks.length > 0),
+  );
+
+  return (
+    <div className="min-h-screen bg-[#09090b] text-zinc-100">
+      {contextHolder}
+      <main className="mx-auto max-w-3xl px-4 py-6 sm:py-8 space-y-6 pb-20">
+        <CaptureBox
+          syncState={syncState}
+          onSubmitLog={handleSubmitLog}
+          onSyncNow={handleSyncNow}
+          onOpenReviews={() => setReviewsOpen(true)}
+          onOpenLogs={() => setLogsOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+
+        {dashboard?.unread_review && (
+          <ReviewBanner
+            review={dashboard.unread_review}
+            onDismiss={handleDismissReview}
+          />
+        )}
+
+        {dashboard && (
+          <>
+            <FocusSection
+              today={dashboard.today}
+              dailyBrief={dashboard.daily_brief}
+              tasks={dashboard.focus_tasks}
+              onAction={handleTaskAction}
+            />
+
+            <ZombieSection
+              tasks={dashboard.zombie_tasks}
+              onAction={handleTaskAction}
+            />
+
+            <TaskList
+              today={dashboard.today}
+              activeTasks={dashboard.active_tasks}
+              snoozedTasks={dashboard.snoozed_tasks}
+              archivedTasks={dashboard.archived_tasks}
+              hasAnyTasks={hasAnyTasks}
+              onAction={handleTaskAction}
+            />
+          </>
+        )}
+      </main>
+
+      {undoItem && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-full border border-zinc-700 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-200 shadow-2xl backdrop-blur">
+          <span className="truncate max-w-[220px]">
+            {undoItem.label}：{undoItem.title}
+          </span>
+          <Button
+            size="small"
+            type="link"
+            icon={<RollbackOutlined />}
+            className="!px-1 !h-auto"
+            onClick={() => {
+              const target = undoItem;
+              setUndoItem(null);
+              void api.taskAction(target.taskId, 'restore').then(fetchDashboard);
+            }}
+          >
+            撤销
+          </Button>
+        </div>
+      )}
+
+      <ReviewDrawer
+        open={reviewsOpen}
+        onClose={() => setReviewsOpen(false)}
+        onReviewGenerated={() => void fetchDashboard()}
+      />
+
+      <LogDrawer open={logsOpen} onClose={() => setLogsOpen(false)} />
+
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={() => void fetchDashboard()}
+        onLoggedOut={() => {
+          setSettingsOpen(false);
+          setAuthState('login');
+          setDashboard(null);
+        }}
+      />
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <ConfigProvider
+      theme={{
+        algorithm: theme.darkAlgorithm,
+        token: {
+          colorPrimary: '#10b981',
+          colorBgBase: '#09090b',
+          colorBgContainer: '#141417',
+          colorBgElevated: '#18181b',
+          colorBorder: '#27272a',
+          colorBorderSecondary: '#27272a',
+          borderRadius: 10,
+        },
+      }}
+    >
+      <Workbench />
+    </ConfigProvider>
+  );
+}

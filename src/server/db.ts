@@ -1,0 +1,239 @@
+import { randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  AI_PRESETS,
+  createDefaultAiConfigStore,
+  reconcileThinking,
+} from '../shared/aiCatalog.js';
+import type { AiConfigStore, PushConfig } from '../shared/types.js';
+
+const BUSY_TIMEOUT_MS = 5000;
+
+const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS raw_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        content TEXT NOT NULL,
+        source TEXT NOT NULL,
+        process_status TEXT NOT NULL DEFAULT 'pending',
+        ai_summary TEXT,
+        error_detail TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_raw_logs_status_created
+        ON raw_logs(process_status, created_at);
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        context TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        due_date TEXT,
+        snooze_until TEXT,
+        mention_count INTEGER NOT NULL DEFAULT 1,
+        is_focus INTEGER NOT NULL DEFAULT 0,
+        zombie_reason TEXT,
+        source_log_id INTEGER REFERENCES raw_logs(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_tasks_status_due
+        ON tasks(status, due_date);
+
+      CREATE TABLE IF NOT EXISTS memory_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        content TEXT NOT NULL,
+        source_log_id INTEGER REFERENCES raw_logs(id) ON DELETE SET NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        review_type TEXT NOT NULL,
+        content TEXT NOT NULL,
+        read_at TEXT,
+        pushed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+  },
+];
+
+function migrate(db: DatabaseSync): void {
+  const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+  let version = Number(row?.user_version ?? 0);
+  while (version < MIGRATIONS.length) {
+    const step = MIGRATIONS[version]!;
+    inTransaction(db, () => {
+      step(db);
+      db.exec(`PRAGMA user_version = ${version + 1}`);
+    });
+    version++;
+  }
+}
+
+export function resolveDbPath(dataDir?: string): string {
+  const dir = (dataDir ?? process.env.DATA_DIR ?? './data').trim() || './data';
+  return join(dir, 'app.db');
+}
+
+export function openDb(dbPath: string): DatabaseSync {
+  if (dbPath !== ':memory:') {
+    mkdirSync(dirname(dbPath), { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  db.exec('PRAGMA foreign_keys = ON');
+  migrate(db);
+  return db;
+}
+
+export function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Ignore rollback failure if transaction already aborted
+    }
+    throw err;
+  }
+}
+
+export function getSetting(db: DatabaseSync, key: string): string | null {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  return row ? row.value : null;
+}
+
+export function setSetting(db: DatabaseSync, key: string, value: string): void {
+  db.prepare(
+    'INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  ).run(key, value);
+}
+
+/**
+ * 事务内分配短唯一任务 ID（t_101, t_102...）。
+ * 字符串拼接在 JS 侧完成，避免 node:sqlite 把数字绑成 REAL 出现 t_101.0。
+ */
+export function allocateTaskId(db: DatabaseSync): string {
+  const raw = getSetting(db, 'next_task_seq');
+  let seq = raw ? Number.parseInt(raw, 10) : 101;
+  if (!Number.isFinite(seq) || seq < 101) {
+    seq = 101;
+  }
+  setSetting(db, 'next_task_seq', String(seq + 1));
+  return `t_${seq}`;
+}
+
+export function wakeExpiredSnoozedTasks(db: DatabaseSync, today: string, nowIso: string): number {
+  const info = db
+    .prepare(
+      `UPDATE tasks
+       SET status = 'active',
+           snooze_until = NULL,
+           zombie_reason = NULL,
+           updated_at = ?
+       WHERE status = 'snoozed'
+         AND snooze_until IS NOT NULL
+         AND snooze_until <= ?`,
+    )
+    .run(nowIso, today);
+  return Number(info.changes ?? 0);
+}
+
+export const DEFAULT_PUSH_CONFIG: PushConfig = {
+  barkUrl: '',
+  webhookUrl: '',
+  telegramBotToken: '',
+  telegramChatId: '',
+};
+
+function seedAiConfigFromEnv(env: NodeJS.ProcessEnv): AiConfigStore {
+  const base = createDefaultAiConfigStore();
+  const providerHint = env.AI_PROVIDER?.trim();
+  const baseUrlEnv = env.AI_BASE_URL?.trim();
+  const apiKeyEnv = env.AI_API_KEY?.trim();
+  const modelEnv = env.AI_MODEL?.trim();
+
+  if (!providerHint && !baseUrlEnv && !apiKeyEnv && !modelEnv) {
+    return base;
+  }
+
+  const preset =
+    (providerHint
+      ? AI_PRESETS.find(
+          (p) => p.providerKey === providerHint || p.label.toLowerCase() === providerHint.toLowerCase(),
+        )
+      : undefined) ??
+    (baseUrlEnv ? AI_PRESETS.find((p) => p.base === baseUrlEnv || p.url === baseUrlEnv) : undefined) ??
+    AI_PRESETS[0]!;
+
+  const targetId = preset.providerKey;
+  const targetUrl = baseUrlEnv || preset.base;
+  const targetModel = modelEnv || preset.model;
+  const targetProtocol = preset.protocol;
+
+  return {
+    activeProviderId: targetId,
+    showCodingPlans: Boolean(preset.hidden),
+    endpoints: {
+      ...base.endpoints,
+      [targetId]: {
+        protocol: targetProtocol,
+        baseUrl: targetUrl,
+        apiKey: apiKeyEnv ?? '',
+        model: targetModel,
+        ...reconcileThinking(targetUrl, targetModel, undefined, true, targetProtocol),
+      },
+    },
+  };
+}
+
+export function ensureBootstrapSettings(db: DatabaseSync, env: NodeJS.ProcessEnv = process.env): void {
+  inTransaction(db, () => {
+    if (!getSetting(db, 'api_token')) {
+      setSetting(db, 'api_token', randomBytes(32).toString('hex'));
+    }
+    if (!getSetting(db, 'cookie_secret')) {
+      const secret = env.COOKIE_SECRET?.trim() || randomBytes(32).toString('hex');
+      setSetting(db, 'cookie_secret', secret);
+    }
+    if (!getSetting(db, 'cron_morning')) {
+      setSetting(db, 'cron_morning', '0 9 * * *');
+    }
+    if (!getSetting(db, 'cron_evening')) {
+      setSetting(db, 'cron_evening', '0 21 * * *');
+    }
+    if (!getSetting(db, 'cron_salvage')) {
+      setSetting(db, 'cron_salvage', '0 20 */3 * *');
+    }
+    if (getSetting(db, 'daily_brief') === null) {
+      setSetting(db, 'daily_brief', '');
+    }
+    if (!getSetting(db, 'next_task_seq')) {
+      setSetting(db, 'next_task_seq', '101');
+    }
+    if (!getSetting(db, 'push_config')) {
+      setSetting(db, 'push_config', JSON.stringify(DEFAULT_PUSH_CONFIG));
+    }
+    if (!getSetting(db, 'ai_config')) {
+      setSetting(db, 'ai_config', JSON.stringify(seedAiConfigFromEnv(env)));
+    }
+  });
+}

@@ -1,0 +1,196 @@
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  createDefaultAiConfigStore,
+  findCatalogProviderByUrl,
+  isLocalHostUrl,
+  reconcileThinking,
+} from '../../shared/aiCatalog.js';
+import type { AiConfigStore, AiEndpoint, PushConfig } from '../../shared/types.js';
+import { DEFAULT_PUSH_CONFIG, getSetting, setSetting } from '../db.js';
+
+export function maskKey(key: string): string {
+  if (!key) return '';
+  return key.length <= 8 ? '••••' : `••••${key.slice(-4)}`;
+}
+
+export function looksMasked(value: string): boolean {
+  return value.startsWith('••••');
+}
+
+export function originOf(url: string): string {
+  try {
+    return new URL(url.trim()).origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function resolveSecretInput(
+  incoming: unknown,
+  stored: string,
+  allowReuse: boolean,
+): string {
+  if (typeof incoming !== 'string') {
+    return allowReuse ? stored : '';
+  }
+  const v = incoming.trim();
+  if (v === '') return '';
+  if (stored && v === maskKey(stored)) {
+    return allowReuse ? stored : '';
+  }
+  if (looksMasked(v)) {
+    return '';
+  }
+  return v;
+}
+
+export function configProblem(endpoint: AiEndpoint | undefined): string | null {
+  if (!endpoint) return '尚未配置 AI 服务商';
+  if (!endpoint.baseUrl.trim()) return '接口地址还没填';
+  if (!endpoint.model.trim()) return '模型名还没填';
+
+  const provider = findCatalogProviderByUrl(endpoint.baseUrl, endpoint.protocol);
+  const keyOptional = Boolean(provider?.keyOptional) || isLocalHostUrl(endpoint.baseUrl);
+  const key = endpoint.apiKey.trim();
+
+  if (!keyOptional && !key) {
+    return 'API Key 还没填';
+  }
+  if (key && /[^!-~]/.test(key)) {
+    return '密钥里含有中文、空格或换行（粘贴时容易带入）';
+  }
+  return null;
+}
+
+export function readAiConfig(db: DatabaseSync): AiConfigStore {
+  const raw = getSetting(db, 'ai_config');
+  if (!raw) return createDefaultAiConfigStore();
+  try {
+    const parsed = JSON.parse(raw) as Partial<AiConfigStore>;
+    const defaults = createDefaultAiConfigStore();
+    return {
+      activeProviderId:
+        typeof parsed.activeProviderId === 'string' && parsed.activeProviderId
+          ? parsed.activeProviderId
+          : defaults.activeProviderId,
+      showCodingPlans: Boolean(parsed.showCodingPlans),
+      endpoints:
+        parsed.endpoints && typeof parsed.endpoints === 'object'
+          ? parsed.endpoints
+          : defaults.endpoints,
+    };
+  } catch {
+    return createDefaultAiConfigStore();
+  }
+}
+
+export function getActiveAiEndpoint(db: DatabaseSync): AiEndpoint | undefined {
+  const cfg = readAiConfig(db);
+  return cfg.endpoints[cfg.activeProviderId];
+}
+
+export function isAiConfigured(db: DatabaseSync): boolean {
+  const ep = getActiveAiEndpoint(db);
+  return configProblem(ep) === null;
+}
+
+export function maskEndpointForClient(ep: AiEndpoint): AiEndpoint {
+  return {
+    ...ep,
+    apiKey: maskKey(ep.apiKey),
+  };
+}
+
+export function maskAiConfigForClient(cfg: AiConfigStore): AiConfigStore {
+  const endpoints: Record<string, AiEndpoint> = {};
+  for (const [id, ep] of Object.entries(cfg.endpoints)) {
+    endpoints[id] = maskEndpointForClient(ep);
+  }
+  return {
+    ...cfg,
+    endpoints,
+  };
+}
+
+export function mergeEndpoint(incoming: AiEndpoint, stored: AiEndpoint | undefined): AiEndpoint {
+  const baseUrl = incoming.baseUrl.trim();
+  const model = incoming.model.trim();
+  const protocol = incoming.protocol === 'anthropic' ? 'anthropic' : 'openai';
+  const sameOrigin =
+    Boolean(stored) &&
+    originOf(baseUrl) !== '' &&
+    originOf(baseUrl) === originOf(stored!.baseUrl);
+
+  const apiKey = resolveSecretInput(incoming.apiKey, stored?.apiKey ?? '', sameOrigin);
+  const reconciled = reconcileThinking(baseUrl, model, incoming.thinking, true, protocol);
+
+  return {
+    protocol,
+    baseUrl,
+    apiKey,
+    model,
+    ...(reconciled.thinking ? { thinking: reconciled.thinking } : {}),
+    ...(reconciled.thinkingParams ? { thinkingParams: reconciled.thinkingParams } : {}),
+  };
+}
+
+export function mergeAiConfig(incoming: AiConfigStore, stored: AiConfigStore): AiConfigStore {
+  const endpoints: Record<string, AiEndpoint> = {};
+  for (const [id, ep] of Object.entries(incoming.endpoints ?? {})) {
+    if (!ep || typeof ep !== 'object') continue;
+    endpoints[id] = mergeEndpoint(ep, stored.endpoints[id]);
+  }
+  return {
+    activeProviderId: incoming.activeProviderId || stored.activeProviderId,
+    showCodingPlans: Boolean(incoming.showCodingPlans),
+    endpoints,
+  };
+}
+
+export function saveAiConfig(db: DatabaseSync, cfg: AiConfigStore): void {
+  setSetting(db, 'ai_config', JSON.stringify(cfg));
+}
+
+export function readPushConfig(db: DatabaseSync): PushConfig {
+  const raw = getSetting(db, 'push_config');
+  if (!raw) return { ...DEFAULT_PUSH_CONFIG };
+  try {
+    const parsed = JSON.parse(raw) as Partial<PushConfig>;
+    return {
+      barkUrl: typeof parsed.barkUrl === 'string' ? parsed.barkUrl : '',
+      webhookUrl: typeof parsed.webhookUrl === 'string' ? parsed.webhookUrl : '',
+      telegramBotToken: typeof parsed.telegramBotToken === 'string' ? parsed.telegramBotToken : '',
+      telegramChatId: typeof parsed.telegramChatId === 'string' ? parsed.telegramChatId : '',
+    };
+  } catch {
+    return { ...DEFAULT_PUSH_CONFIG };
+  }
+}
+
+export function maskPushConfigForClient(cfg: PushConfig): PushConfig {
+  return {
+    ...cfg,
+    telegramBotToken: maskKey(cfg.telegramBotToken),
+  };
+}
+
+export function mergePushConfig(incoming: Partial<PushConfig>, stored: PushConfig): PushConfig {
+  return {
+    barkUrl: typeof incoming.barkUrl === 'string' ? incoming.barkUrl.trim() : stored.barkUrl,
+    webhookUrl:
+      typeof incoming.webhookUrl === 'string' ? incoming.webhookUrl.trim() : stored.webhookUrl,
+    telegramBotToken: resolveSecretInput(
+      incoming.telegramBotToken,
+      stored.telegramBotToken,
+      true,
+    ),
+    telegramChatId:
+      typeof incoming.telegramChatId === 'string'
+        ? incoming.telegramChatId.trim()
+        : stored.telegramChatId,
+  };
+}
+
+export function savePushConfig(db: DatabaseSync, cfg: PushConfig): void {
+  setSetting(db, 'push_config', JSON.stringify(cfg));
+}

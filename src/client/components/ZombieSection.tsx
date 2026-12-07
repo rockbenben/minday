@@ -1,0 +1,98 @@
+import { useState } from 'react';
+import { Button, Tag } from 'antd';
+import {
+  CheckOutlined,
+  ClockCircleOutlined,
+  CloseOutlined,
+} from '@ant-design/icons';
+import type { TaskAction, TaskItem } from '../../shared/types.js';
+
+interface ZombieSectionProps {
+  tasks: TaskItem[];
+  onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
+}
+
+export function ZombieSection({ tasks, onAction }: ZombieSectionProps) {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  if (tasks.length === 0) return null;
+
+  const run = async (task: TaskItem, action: TaskAction) => {
+    const key = `${task.id}:${action}`;
+    setBusyKey(key);
+    try {
+      await onAction(task, action);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <section className="space-y-2.5">
+      <div className="flex items-center gap-2">
+        <h2 className="text-xs font-medium uppercase tracking-wider text-amber-400/90 m-0">
+          长期滞留打捞
+        </h2>
+        <span className="text-[11px] text-zinc-500">也可以直接在顶部输入框告诉我如何拆解</span>
+      </div>
+
+      <div className="space-y-2">
+        {tasks.map((task) => (
+          <div
+            key={task.id}
+            className="rounded-xl border border-amber-500/25 bg-amber-950/15 p-3.5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-zinc-100">{task.title}</span>
+                  {task.mention_count >= 2 && (
+                    <Tag color="warning" className="!m-0 text-[11px]">
+                      提及 {task.mention_count} 次
+                    </Tag>
+                  )}
+                </div>
+                {task.zombie_reason && (
+                  <p className="text-xs text-amber-200/85 m-0 leading-relaxed">
+                    {task.zombie_reason}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 shrink-0">
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  icon={<CheckOutlined />}
+                  loading={busyKey === `${task.id}:complete`}
+                  onClick={() => void run(task, 'complete')}
+                >
+                  完成
+                </Button>
+                <Button
+                  size="small"
+                  icon={<ClockCircleOutlined />}
+                  loading={busyKey === `${task.id}:snooze_7d`}
+                  onClick={() => void run(task, 'snooze_7d')}
+                >
+                  推迟一周
+                </Button>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CloseOutlined />}
+                  loading={busyKey === `${task.id}:drop`}
+                  onClick={() => void run(task, 'drop')}
+                  className="text-zinc-400"
+                >
+                  放弃
+                </Button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}

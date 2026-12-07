@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest';
+import { createApp } from '../src/server/app.js';
+import { AiJobQueue } from '../src/server/ai/queue.js';
+import { saveAiConfig } from '../src/server/ai/settings.js';
+import { CronManager } from '../src/server/cron.js';
+import { ensureBootstrapSettings, getSetting, openDb } from '../src/server/db.js';
+import { getTimeContext } from '../src/server/time.js';
+
+function createTestContext(opts: { llmReply?: string } = {}) {
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'production',
+    APP_PASSWORD: 'secret-password',
+    TZ: 'Asia/Shanghai',
+  };
+  const db = openDb(':memory:');
+  ensureBootstrapSettings(db, env);
+  saveAiConfig(db, {
+    activeProviderId: 'test',
+    showCodingPlans: false,
+    endpoints: {
+      test: {
+        protocol: 'openai',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-test-123456',
+        model: 'test-model',
+      },
+    },
+  });
+  const queue = new AiJobQueue({ debounceMs: 50, maxWaitMs: 100 });
+  const cron = new CronManager(db, queue, 'Asia/Shanghai');
+  const app = createApp({
+    db,
+    queue,
+    cron,
+    env,
+    tz: 'Asia/Shanghai',
+    llmCaller: async () =>
+      opts.llmReply ??
+      JSON.stringify({
+        silent: false,
+        message: '今天重点先把测试跑通。',
+        daily_brief: '先把核心测试跑通',
+        focus_ids: ['t_101'],
+      }),
+  });
+  return { db, queue, cron, app, env };
+}
+
+describe('REST API integration', () => {
+  it('enforces auth, rate-limits login, and sets Secure cookie only on HTTPS', async () => {
+    const { db, app } = createTestContext();
+
+    const unauth = await app.request('http://192.168.1.20:3000/api/dashboard');
+    expect(unauth.status).toBe(401);
+
+    // Unknown /api route still returns JSON 404
+    const notFound = await app.request('http://192.168.1.20:3000/api/does-not-exist');
+    expect(notFound.status).toBe(404);
+    expect(notFound.headers.get('content-type')).toContain('application/json');
+
+    // Rate limit after 5 failed attempts
+    for (let i = 0; i < 5; i++) {
+      const bad = await app.request('http://192.168.1.20:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.5' },
+        body: JSON.stringify({ password: 'wrong' }),
+      });
+      expect(bad.status).toBe(401);
+    }
+    const blocked = await app.request('http://192.168.1.20:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.5' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    expect(blocked.status).toBe(429);
+
+    // LAN HTTP login must NOT include Secure attribute
+    const lanLogin = await app.request('http://192.168.1.20:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.9' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    expect(lanLogin.status).toBe(200);
+    const lanCookie = lanLogin.headers.get('set-cookie') ?? '';
+    expect(lanCookie).toContain('HttpOnly');
+    expect(lanCookie.toLowerCase()).not.toContain('; secure');
+
+    // HTTPS proxy login MUST include Secure attribute
+    const httpsLogin = await app.request('http://192.168.1.20:3000/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-for': '10.0.0.10',
+        'x-forwarded-proto': 'https',
+      },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    expect(httpsLogin.status).toBe(200);
+    expect((httpsLogin.headers.get('set-cookie') ?? '').toLowerCase()).toContain('secure');
+
+    db.close();
+  });
+
+  it('supports Bearer token capture, lazy snooze wakeup, dual-write quick actions, and review lifecycle', async () => {
+    const { db, app } = createTestContext();
+    const apiToken = getSetting(db, 'api_token')!;
+
+    // Capture with Bearer token
+    const capRes = await app.request('http://127.0.0.1:3000/api/logs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiToken}`,
+      },
+      body: JSON.stringify({ content: '外部快捷录入一条记录' }),
+    });
+    expect(capRes.status).toBe(201);
+    const capJson = (await capRes.json()) as { log: { source: string } };
+    expect(capJson.log.source).toBe('api');
+
+    // Login for web routes
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    // Seed an expired snoozed task and verify /api/dashboard wakes it up
+    const today = getTimeContext('Asia/Shanghai').date;
+    db.prepare(
+      `INSERT INTO tasks (id, title, context, status, snooze_until, created_at, updated_at)
+       VALUES ('t_101', '已到期的延后任务', '', 'snoozed', ?, '2026-12-01T09:00:00+08:00', '2026-12-01T09:00:00+08:00')`,
+    ).run(today);
+
+    const dashRes = await app.request('http://127.0.0.1:3000/api/dashboard', {
+      headers: { cookie },
+    });
+    expect(dashRes.status).toBe(200);
+    const dash = (await dashRes.json()) as { active_tasks: Array<{ id: string }> };
+    expect(dash.active_tasks.some((t) => t.id === 't_101')).toBe(true);
+
+    // Trigger review -> shows as unread_review -> mark read
+    const revRes = await app.request('http://127.0.0.1:3000/api/reviews/trigger', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ type: 'morning', dry_run: false }),
+    });
+    expect(revRes.status).toBe(200);
+
+    const dashAfterRev = (await (
+      await app.request('http://127.0.0.1:3000/api/dashboard', { headers: { cookie } })
+    ).json()) as { unread_review: { id: number } | null; focus_tasks: Array<{ id: string }> };
+    expect(dashAfterRev.unread_review?.id).toBeTruthy();
+    expect(dashAfterRev.focus_tasks.some((t) => t.id === 't_101')).toBe(true);
+
+    await app.request(
+      `http://127.0.0.1:3000/api/reviews/${dashAfterRev.unread_review!.id}/read`,
+      { method: 'POST', headers: { cookie } },
+    );
+
+    // Dual-write complete & restore
+    const actRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'complete' }),
+    });
+    expect(actRes.status).toBe(200);
+    const actJson = (await actRes.json()) as { task: { status: string; is_focus: number } };
+    expect(actJson.task.status).toBe('done');
+    expect(actJson.task.is_focus).toBe(0);
+
+    const restoreRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'restore' }),
+    });
+    expect(restoreRes.status).toBe(200);
+
+    const quickLogs = db
+      .prepare(`SELECT content, process_status FROM raw_logs WHERE source = 'quick_action' ORDER BY id ASC`)
+      .all() as Array<{ content: string; process_status: string }>;
+    expect(quickLogs).toHaveLength(2);
+    expect(quickLogs[0]?.process_status).toBe('skipped');
+    expect(quickLogs[0]?.content).toContain('已完成');
+    expect(quickLogs[1]?.content).toContain('恢复为活跃任务');
+
+    db.close();
+  });
+});

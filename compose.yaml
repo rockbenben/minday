@@ -1,0 +1,19 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${PORT:-3000}:3000"
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      APP_PASSWORD: "${APP_PASSWORD:?APP_PASSWORD must be set in .env or environment}"
+      COOKIE_SECRET: "${COOKIE_SECRET:-}"
+      AI_PROVIDER: "${AI_PROVIDER:-}"
+      AI_BASE_URL: "${AI_BASE_URL:-}"
+      AI_API_KEY: "${AI_API_KEY:-}"
+      AI_MODEL: "${AI_MODEL:-}"
+    volumes:
+      - "${DATA_DIR:-./data}:/app/data"

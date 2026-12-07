@@ -1,0 +1,17 @@
+{
+  "name": "流记 · AI 个人助理",
+  "short_name": "流记",
+  "description": "AI-Native 流式记录与主动回顾系统",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
