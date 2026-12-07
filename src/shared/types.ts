@@ -63,8 +63,16 @@ export const ReducerResponseSchema = z.object({
 
 export type ReducerResponse = z.infer<typeof ReducerResponseSchema>;
 
-export const ReviewTypeSchema = z.enum(['morning', 'evening', 'salvage']);
+export const ReviewTypeSchema = z.enum(['morning', 'evening', 'salvage', 'summary']);
 export type ReviewType = z.infer<typeof ReviewTypeSchema>;
+
+export const AiModeSchema = z.enum(['api', 'external']);
+export type AiMode = z.infer<typeof AiModeSchema>;
+
+export const AgentPatchPayloadSchema = ReducerResponseSchema.extend({
+  processed_log_ids: z.array(z.number().int()).optional(),
+});
+export type AgentPatchPayload = z.infer<typeof AgentPatchPayloadSchema>;
 
 export const ReviewerResponseSchema = z.object({
   silent: z.boolean(),
@@ -82,6 +90,12 @@ export const ReviewerResponseSchema = z.object({
 });
 
 export type ReviewerResponse = z.infer<typeof ReviewerResponseSchema>;
+
+export const AgentReviewPayloadSchema = ReviewerResponseSchema.extend({
+  review_type: ReviewTypeSchema.default('summary'),
+  notify: z.boolean().optional(),
+});
+export type AgentReviewPayload = z.infer<typeof AgentReviewPayloadSchema>;
 
 export const TaskActionSchema = z.enum([
   'complete',
@@ -164,6 +178,7 @@ export interface SyncState {
   last_error: string | null;
   is_processing: boolean;
   ai_configured: boolean;
+  ai_mode: AiMode;
 }
 
 export interface DashboardResponse {
@@ -180,6 +195,7 @@ export interface DashboardResponse {
 
 export interface SettingsResponse {
   inDocker: boolean;
+  aiMode: AiMode;
   aiConfig: AiConfigStore;
   cronMorning: string;
   cronEvening: string;
@@ -190,6 +206,7 @@ export interface SettingsResponse {
 }
 
 export interface SettingsUpdatePayload {
+  aiMode?: AiMode;
   aiConfig?: AiConfigStore;
   cronMorning?: string;
   cronEvening?: string;

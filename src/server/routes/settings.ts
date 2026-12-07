@@ -21,8 +21,10 @@ import {
   mergeEndpoint,
   mergePushConfig,
   readAiConfig,
+  readAiMode,
   readPushConfig,
   saveAiConfig,
+  saveAiMode,
   savePushConfig,
 } from '../ai/settings.js';
 
@@ -38,6 +40,7 @@ export function createSettingsRoutes(
   app.get('/', (c) => {
     const res: SettingsResponse = {
       inDocker: env.IN_DOCKER === '1',
+      aiMode: readAiMode(db),
       aiConfig: maskAiConfigForClient(readAiConfig(db)),
       cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
       cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
@@ -72,6 +75,10 @@ export function createSettingsRoutes(
     }
 
     inTransaction(db, () => {
+      if (body.aiMode === 'api' || body.aiMode === 'external') {
+        saveAiMode(db, body.aiMode);
+      }
+
       if (body.aiConfig && typeof body.aiConfig === 'object') {
         const stored = readAiConfig(db);
         const merged = mergeAiConfig(body.aiConfig as AiConfigStore, stored);
@@ -93,7 +100,7 @@ export function createSettingsRoutes(
 
     cron.reload();
 
-    if (isAiConfigured(db)) {
+    if (readAiMode(db) === 'api' && isAiConfigured(db)) {
       const pending = db
         .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
         .get() as { cnt: number };
@@ -104,6 +111,7 @@ export function createSettingsRoutes(
 
     const updated: SettingsResponse = {
       inDocker: env.IN_DOCKER === '1',
+      aiMode: readAiMode(db),
       aiConfig: maskAiConfigForClient(readAiConfig(db)),
       cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
       cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',

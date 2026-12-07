@@ -3,7 +3,7 @@ import { createApp } from './app.js';
 import { assertProductionPassword } from './auth.js';
 import { AiJobQueue } from './ai/queue.js';
 import { runReducerBatch } from './ai/reducer.js';
-import { isAiConfigured } from './ai/settings.js';
+import { isAiConfigured, readAiMode } from './ai/settings.js';
 import { CronManager } from './cron.js';
 import { ensureBootstrapSettings, openDb, resolveDbPath } from './db.js';
 
@@ -32,7 +32,7 @@ function main(): void {
   const cron = new CronManager(db, queue, tz);
   cron.reload();
 
-  if (isAiConfigured(db)) {
+  if (readAiMode(db) === 'api' && isAiConfigured(db)) {
     const pendingRow = db
       .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
       .get() as { cnt: number };

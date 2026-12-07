@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Button, Divider, Drawer, Input, message } from 'antd';
+import { Alert, Button, Divider, Drawer, Input, Radio, message } from 'antd';
 import {
   CopyOutlined,
   LogoutOutlined,
   ReloadOutlined,
+  RobotOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
-import type { AiConfigStore, PushConfig, SettingsResponse } from '../../shared/types.js';
+import type {
+  AiConfigStore,
+  AiMode,
+  PushConfig,
+  SettingsResponse,
+} from '../../shared/types.js';
 import { AiSettingsSection } from './AiSettingsSection.js';
 
 interface SettingsDrawerProps {
@@ -24,6 +30,7 @@ export function SettingsDrawer({
   onLoggedOut,
 }: SettingsDrawerProps) {
   const [stored, setStored] = useState<SettingsResponse | null>(null);
+  const [aiMode, setAiMode] = useState<AiMode>('api');
   const [aiConfig, setAiConfig] = useState<AiConfigStore | null>(null);
   const [cronMorning, setCronMorning] = useState('0 9 * * *');
   const [cronEvening, setCronEvening] = useState('0 21 * * *');
@@ -42,6 +49,7 @@ export function SettingsDrawer({
     try {
       const res = await api.getSettings();
       setStored(res);
+      setAiMode(res.aiMode);
       setAiConfig(res.aiConfig);
       setCronMorning(res.cronMorning);
       setCronEvening(res.cronEvening);
@@ -63,6 +71,7 @@ export function SettingsDrawer({
     setSaving(true);
     try {
       const updated = await api.updateSettings({
+        aiMode,
         aiConfig,
         cronMorning,
         cronEvening,
@@ -70,6 +79,7 @@ export function SettingsDrawer({
         pushConfig,
       });
       setStored(updated);
+      setAiMode(updated.aiMode);
       setAiConfig(updated.aiConfig);
       setPushConfig(updated.pushConfig);
       msgApi.success('设置已保存并热生效');
@@ -105,6 +115,10 @@ export function SettingsDrawer({
 
   const curlSnippet = stored
     ? `curl -X POST ${window.location.origin}/api/logs \\\n  -H "Authorization: Bearer ${stored.apiToken}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"content":"明天下午记得续费域名"}'`
+    : '';
+
+  const agentPromptSnippet = stored
+    ? `请帮我接入并整理「流记」个人助理系统（地址：${window.location.origin}）。\n鉴权请求头：Authorization: Bearer ${stored.apiToken}\n\n步骤：\n1. 先请求 GET ${window.location.origin}/api/agent/guide 查看完整协议与示例；\n2. 请求 GET ${window.location.origin}/api/agent/context（支持 ?from=YYYY-MM-DD&to=YYYY-MM-DD&include_archived=1）读取待整理日志、任务与记忆；\n3. 如有待整理日志，通过 POST ${window.location.origin}/api/agent/patch 提交增量 Patch Ops（对纯碎碎念用 noop，不强造待办）；\n4. 如需生成回顾、晨晚报或阶段总结，通过 POST ${window.location.origin}/api/agent/review 写回页面顶部简报卡。`
     : '';
 
   return (
@@ -145,44 +159,69 @@ export function SettingsDrawer({
         <div className="py-10 text-center text-xs text-zinc-500">加载设置中...</div>
       ) : (
         <div className="space-y-6">
-          <AiSettingsSection
-            draft={aiConfig}
-            stored={stored.aiConfig}
-            inDocker={stored.inDocker}
-            onChange={setAiConfig}
-          />
-
-          <Divider className="!my-4" />
-
-          <div className="space-y-3">
-            <div className="text-sm font-medium text-zinc-200">主动简报 Cron 调度</div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">晨间定调</div>
-                <Input
-                  value={cronMorning}
-                  onChange={(e) => setCronMorning(e.target.value)}
-                  placeholder="0 9 * * *"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">晚间捡漏</div>
-                <Input
-                  value={cronEvening}
-                  onChange={(e) => setCronEvening(e.target.value)}
-                  placeholder="0 21 * * *"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">僵尸打捞</div>
-                <Input
-                  value={cronSalvage}
-                  onChange={(e) => setCronSalvage(e.target.value)}
-                  placeholder="0 20 */3 * *"
-                />
-              </div>
-            </div>
+          <div className="space-y-2">
+            <div className="text-sm font-medium text-zinc-200">AI 整理与回顾方式</div>
+            <Radio.Group
+              value={aiMode}
+              onChange={(e) => setAiMode(e.target.value as AiMode)}
+              optionType="button"
+              options={[
+                { label: '内置 API 自动整理', value: 'api' },
+                { label: '外部 Agent 托管（省额度）', value: 'external' },
+              ]}
+            />
+            {aiMode === 'external' && (
+              <Alert
+                type="info"
+                showIcon
+                title="当前为外部 Agent 托管模式"
+                description="页面只负责零摩擦记录、双写操作与展示；内置定时回顾已暂停，零 API 额度消耗。你可以用 Claude Code / Codex / Antigravity / OpenClaw 通过下方接入指令来读取回顾、总结并写回。"
+              />
+            )}
           </div>
+
+          {aiMode === 'api' && (
+            <>
+              <AiSettingsSection
+                draft={aiConfig}
+                stored={stored.aiConfig}
+                inDocker={stored.inDocker}
+                onChange={setAiConfig}
+              />
+
+              <Divider className="!my-4" />
+
+              <div className="space-y-3">
+                <div className="text-sm font-medium text-zinc-200">主动简报 Cron 调度</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <div className="mb-1 text-xs text-zinc-400">晨间定调</div>
+                    <Input
+                      value={cronMorning}
+                      onChange={(e) => setCronMorning(e.target.value)}
+                      placeholder="0 9 * * *"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 text-xs text-zinc-400">晚间捡漏</div>
+                    <Input
+                      value={cronEvening}
+                      onChange={(e) => setCronEvening(e.target.value)}
+                      placeholder="0 21 * * *"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 text-xs text-zinc-400">僵尸打捞</div>
+                    <Input
+                      value={cronSalvage}
+                      onChange={(e) => setCronSalvage(e.target.value)}
+                      placeholder="0 20 */3 * *"
+                    />
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
 
           <Divider className="!my-4" />
 
@@ -233,9 +272,18 @@ export function SettingsDrawer({
           <Divider className="!my-4" />
 
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-medium text-zinc-200">外部快捷捕获（Bearer Token）</div>
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-medium text-zinc-200">外部 Agent 与快捷接入（Bearer Token）</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  icon={<RobotOutlined />}
+                  onClick={() => void copyText(agentPromptSnippet, '外部 Agent 接入指令')}
+                >
+                  复制 Agent 接入指令
+                </Button>
                 <Button
                   size="small"
                   icon={<CopyOutlined />}
@@ -255,6 +303,9 @@ export function SettingsDrawer({
               </div>
             </div>
             <Input readOnly value={stored.apiToken} className="font-mono text-xs" />
+            <div className="text-[11px] text-zinc-500">
+              开放端点：GET /api/agent/guide · GET /api/agent/context · POST /api/agent/patch · POST /api/agent/review · GET /api/logs
+            </div>
             <pre className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-[11px] text-zinc-400 overflow-x-auto m-0">
               {curlSnippet}
             </pre>

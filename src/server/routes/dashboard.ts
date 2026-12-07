@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { getSetting, wakeExpiredSnoozedTasks } from '../db.js';
 import type { AiJobQueue } from '../ai/queue.js';
-import { isAiConfigured } from '../ai/settings.js';
+import { isAiConfigured, readAiMode } from '../ai/settings.js';
 import { getTimeContext } from '../time.js';
 import type { DashboardResponse, ReviewItem, TaskItem } from '../../shared/types.js';
 
@@ -125,6 +125,7 @@ export function buildDashboardData(
       last_error: lastFailedRow?.error_detail ?? null,
       is_processing: queue.isProcessing,
       ai_configured: isAiConfigured(db),
+      ai_mode: readAiMode(db),
     },
   };
 }

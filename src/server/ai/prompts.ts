@@ -60,6 +60,13 @@ export function getReviewerSystemPrompt(type: ReviewType): string {
 - 若今日没有任何未收尾焦点且无新增记录需要提醒，设 \`silent: true\`。`;
   }
 
+  if (type === 'summary') {
+    return `${common}
+
+## 当前模式：阶段总结（summary）
+- 结合近期记录、已完成事项与当前活跃任务，输出一份精炼、客观的阶段回顾（100–200 字），如重点变化可同步更新 \`daily_brief\` 与 \`focus_ids\`。`;
+  }
+
   return `${common}
 
 ## 当前模式：周期僵尸打捞（salvage）

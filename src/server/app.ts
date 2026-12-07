@@ -11,6 +11,7 @@ import type { AiJobQueue } from './ai/queue.js';
 import type { LlmCaller } from './ai/reducer.js';
 import { configProblem, getActiveAiEndpoint } from './ai/settings.js';
 import type { CronManager } from './cron.js';
+import { createAgentRoutes } from './routes/agent.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
 import { createLogRoutes } from './routes/logs.js';
@@ -82,19 +83,21 @@ export function createApp(deps: AppDependencies): Hono {
   app.route('/api/auth', createAuthRoutes(deps.db, env, limiter));
 
   const logRoutes = createLogRoutes(deps.db, deps.queue, env, tz);
-  app.use('/api/logs', async (c, next) => {
-    if (c.req.method === 'POST') {
-      return requireCaptureAuth(c, next);
-    }
-    return requireWebAuth(c, next);
-  });
+  app.use('/api/logs', requireCaptureAuth);
   app.route('/api/logs', logRoutes);
 
-  app.use('/api/dashboard', requireWebAuth);
+  app.use('/api/dashboard', requireCaptureAuth);
   app.route('/api/dashboard', createDashboardRoutes(deps.db, deps.queue, tz));
 
-  app.use('/api/tasks/*', requireWebAuth);
+  app.use('/api/tasks/*', requireCaptureAuth);
   app.route('/api/tasks', createTaskRoutes(deps.db, tz));
+
+  app.use('/api/agent/*', requireCaptureAuth);
+  app.use('/api/agent', requireCaptureAuth);
+  app.route(
+    '/api/agent',
+    createAgentRoutes(deps.db, deps.queue, { tz, fetchFn: deps.fetchFn }),
+  );
 
   app.post('/api/sync', requireWebAuth, async (c) => {
     const problem = configProblem(getActiveAiEndpoint(deps.db));
@@ -113,8 +116,13 @@ export function createApp(deps: AppDependencies): Hono {
     return c.json({ ok: true });
   });
 
-  app.use('/api/reviews/*', requireWebAuth);
-  app.use('/api/reviews', requireWebAuth);
+  app.use('/api/reviews/*', async (c, next) => {
+    if (c.req.path === '/api/reviews/trigger') {
+      return requireWebAuth(c, next);
+    }
+    return requireCaptureAuth(c, next);
+  });
+  app.use('/api/reviews', requireCaptureAuth);
   app.route(
     '/api/reviews',
     createReviewRoutes(deps.db, deps.queue, {

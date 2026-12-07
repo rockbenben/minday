@@ -62,12 +62,14 @@ function Workbench() {
       .catch(() => setAuthState('login'));
   }, [fetchDashboard]);
 
-  // 仅当队列中有待整理或正在整理的日志时开启 2s 按需短轮询
+  // 仅当内置 API 模式下队列有待整理或正在处理时开启 2s 按需短轮询
   useEffect(() => {
     if (authState !== 'ready' || !dashboard) return;
     const active =
       dashboard.sync_state.is_processing ||
-      (dashboard.sync_state.ai_configured && dashboard.sync_state.pending_count > 0);
+      (dashboard.sync_state.ai_mode === 'api' &&
+        dashboard.sync_state.ai_configured &&
+        dashboard.sync_state.pending_count > 0);
     if (!active) return;
 
     const timer = setInterval(() => {
@@ -79,6 +81,7 @@ function Workbench() {
     dashboard?.sync_state.is_processing,
     dashboard?.sync_state.pending_count,
     dashboard?.sync_state.ai_configured,
+    dashboard?.sync_state.ai_mode,
     fetchDashboard,
   ]);
 
@@ -158,6 +161,7 @@ function Workbench() {
     last_error: null,
     is_processing: false,
     ai_configured: true,
+    ai_mode: 'api' as const,
   };
 
   const hasAnyTasks = Boolean(

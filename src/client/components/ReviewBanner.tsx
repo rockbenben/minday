@@ -8,6 +8,7 @@ const TYPE_LABEL: Record<ReviewType, string> = {
   morning: '晨间定调',
   evening: '晚间捡漏',
   salvage: '僵尸打捞',
+  summary: '阶段总结',
 };
 
 interface ReviewBannerProps {

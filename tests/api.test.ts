@@ -187,4 +187,125 @@ describe('REST API integration', () => {
 
     db.close();
   });
+
+  it('supports external agent guide/context/patch/review, log date filtering, and external mode boundaries', async () => {
+    const { db, app } = createTestContext();
+    const apiToken = getSetting(db, 'api_token')!;
+    const bearer = { authorization: `Bearer ${apiToken}` };
+
+    // Security boundary: Bearer token cannot access /api/settings
+    const secRes = await app.request('http://127.0.0.1:3000/api/settings', { headers: bearer });
+    expect(secRes.status).toBe(401);
+
+    // Login via web to switch aiMode = 'external'
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    const setRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ aiMode: 'external' }),
+    });
+    expect(setRes.status).toBe(200);
+    const setJson = (await setRes.json()) as { aiMode: string };
+    expect(setJson.aiMode).toBe('external');
+
+    // Seed historical & today logs
+    db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, ai_summary, created_at)
+       VALUES ('上周五的旧记录', 'web', 'processed', '纯记录归档', '2026-12-01T10:00:00+08:00')`,
+    ).run();
+
+    const postRes = await app.request('http://127.0.0.1:3000/api/logs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...bearer },
+      body: JSON.stringify({ content: '明天下午给小王发设计稿' }),
+    });
+    expect(postRes.status).toBe(201);
+    const createdLog = ((await postRes.json()) as { log: { id: number } }).log;
+
+    // Guide & Context with date filter
+    const guideRes = await app.request('http://127.0.0.1:3000/api/agent/guide', { headers: bearer });
+    expect(guideRes.status).toBe(200);
+    expect(await guideRes.text()).toContain('/api/agent/patch');
+
+    const ctxFiltered = await app.request(
+      'http://127.0.0.1:3000/api/agent/context?from=2026-12-01&to=2026-12-02',
+      { headers: bearer },
+    );
+    expect(ctxFiltered.status).toBe(200);
+    const ctxData = (await ctxFiltered.json()) as {
+      ai_mode: string;
+      pending_logs: Array<{ id: number }>;
+      logs: Array<{ content: string }>;
+    };
+    expect(ctxData.ai_mode).toBe('external');
+    expect(ctxData.pending_logs.some((l) => l.id === createdLog.id)).toBe(true);
+    expect(ctxData.logs).toHaveLength(1);
+    expect(ctxData.logs[0]?.content).toBe('上周五的旧记录');
+
+    // External agent posts Patch Ops
+    const patchRes = await app.request('http://127.0.0.1:3000/api/agent/patch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...bearer },
+      body: JSON.stringify({
+        ops: [
+          {
+            op: 'create',
+            title: '给小王发设计稿',
+            context: '由外部 Agent 整理',
+            due_date: '2026-12-09',
+            source_log_id: createdLog.id,
+          },
+        ],
+        processed_log_ids: [createdLog.id],
+        daily_focus_ids: ['t_101'],
+        daily_brief: '外部订阅 Agent 已完成今日梳理。',
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    // External agent posts summary review
+    const revRes = await app.request('http://127.0.0.1:3000/api/agent/review', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...bearer },
+      body: JSON.stringify({
+        review_type: 'summary',
+        silent: false,
+        message: '本周已记录 2 条内容，重点关注明天下午给小王发设计稿。',
+        notify: false,
+      }),
+    });
+    expect(revRes.status).toBe(200);
+
+    const dashRes = await app.request('http://127.0.0.1:3000/api/dashboard', { headers: bearer });
+    expect(dashRes.status).toBe(200);
+    const dash = (await dashRes.json()) as {
+      daily_brief: string;
+      unread_review: { review_type: string; content: string } | null;
+      focus_tasks: Array<{ title: string }>;
+      sync_state: { ai_mode: string; pending_count: number };
+    };
+    expect(dash.sync_state.ai_mode).toBe('external');
+    expect(dash.sync_state.pending_count).toBe(0);
+    expect(dash.daily_brief).toBe('外部订阅 Agent 已完成今日梳理。');
+    expect(dash.focus_tasks[0]?.title).toBe('给小王发设计稿');
+    expect(dash.unread_review?.review_type).toBe('summary');
+
+    // /api/logs retrospective date filtering
+    const logsFiltered = await app.request(
+      'http://127.0.0.1:3000/api/logs?from=2026-12-01&to=2026-12-02&status=processed',
+      { headers: bearer },
+    );
+    expect(logsFiltered.status).toBe(200);
+    const logsJson = (await logsFiltered.json()) as { total: number; logs: Array<{ content: string }> };
+    expect(logsJson.total).toBe(1);
+    expect(logsJson.logs[0]?.content).toBe('上周五的旧记录');
+
+    db.close();
+  });
 });

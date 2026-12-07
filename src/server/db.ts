@@ -235,5 +235,8 @@ export function ensureBootstrapSettings(db: DatabaseSync, env: NodeJS.ProcessEnv
     if (!getSetting(db, 'ai_config')) {
       setSetting(db, 'ai_config', JSON.stringify(seedAiConfigFromEnv(env)));
     }
+    if (!getSetting(db, 'ai_mode')) {
+      setSetting(db, 'ai_mode', 'api');
+    }
   });
 }

@@ -5,7 +5,7 @@ import {
   isLocalHostUrl,
   reconcileThinking,
 } from '../../shared/aiCatalog.js';
-import type { AiConfigStore, AiEndpoint, PushConfig } from '../../shared/types.js';
+import type { AiConfigStore, AiEndpoint, AiMode, PushConfig } from '../../shared/types.js';
 import { DEFAULT_PUSH_CONFIG, getSetting, setSetting } from '../db.js';
 
 export function maskKey(key: string): string {
@@ -149,6 +149,14 @@ export function mergeAiConfig(incoming: AiConfigStore, stored: AiConfigStore): A
 
 export function saveAiConfig(db: DatabaseSync, cfg: AiConfigStore): void {
   setSetting(db, 'ai_config', JSON.stringify(cfg));
+}
+
+export function readAiMode(db: DatabaseSync): AiMode {
+  return getSetting(db, 'ai_mode') === 'external' ? 'external' : 'api';
+}
+
+export function saveAiMode(db: DatabaseSync, mode: AiMode): void {
+  setSetting(db, 'ai_mode', mode);
 }
 
 export function readPushConfig(db: DatabaseSync): PushConfig {

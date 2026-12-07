@@ -380,7 +380,7 @@ export function AiSettingsSection({
         <Alert
           type="warning"
           showIcon
-          message="检测到容器内使用本机回环地址"
+          title="检测到容器内使用本机回环地址"
           description={
             <div className="flex flex-wrap items-center justify-between gap-2 mt-1">
               <span className="text-xs">
@@ -445,7 +445,7 @@ export function AiSettingsSection({
         <Alert
           type="info"
           showIcon
-          message="接口域名已变更，请重新输入新接口的 API Key（旧密钥不会跨主机沿用）"
+          title="接口域名已变更，请重新输入新接口的 API Key（旧密钥不会跨主机沿用）"
         />
       )}
 
@@ -497,7 +497,7 @@ export function AiSettingsSection({
           type={testResult.ok ? 'success' : 'error'}
           showIcon
           icon={testResult.ok ? <CheckCircleOutlined /> : undefined}
-          message={
+          title={
             testResult.ok
               ? `${testResult.message}（${testResult.latencyMs} ms）`
               : testResult.message

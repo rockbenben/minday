@@ -49,6 +49,29 @@ export function CaptureBox({
   };
 
   const renderStatusPill = () => {
+    if (syncState.is_processing) {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300">
+          <LoadingOutlined spin />
+          <span>整理中...</span>
+        </span>
+      );
+    }
+    if (syncState.ai_mode === 'external') {
+      return (
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-300 hover:bg-sky-500/20 transition cursor-pointer"
+        >
+          <span>
+            {syncState.pending_count > 0
+              ? `外部 Agent · ${syncState.pending_count} 条待整理`
+              : '外部 Agent 托管'}
+          </span>
+        </button>
+      );
+    }
     if (!syncState.ai_configured) {
       return (
         <button
@@ -59,14 +82,6 @@ export function CaptureBox({
           <WarningOutlined />
           <span>未配置 AI · 去设置</span>
         </button>
-      );
-    }
-    if (syncState.is_processing) {
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300">
-          <LoadingOutlined spin />
-          <span>整理中...</span>
-        </span>
       );
     }
     if (syncState.failed_count > 0) {

@@ -12,7 +12,7 @@ import {
   wakeExpiredSnoozedTasks,
 } from '../db.js';
 import { dispatchOptionalPush } from '../push.js';
-import { addDaysToDateStr, getTimeContext } from '../time.js';
+import { addDaysToDateStr, getTimeContext, type TimeContext } from '../time.js';
 import { getReviewerSystemPrompt } from './prompts.js';
 import {
   callLlm,
@@ -82,8 +82,20 @@ export async function runReview(
 
   let userPrompt = `${timeCtx.promptLine}\n`;
 
-  if (type === 'morning') {
-    userPrompt += `\n当前活跃任务：${JSON.stringify(activeTasks)}\n有效个人记忆：${JSON.stringify(memories)}`;
+  if (type === 'morning' || type === 'summary') {
+    const recentLogs =
+      type === 'summary'
+        ? db
+            .prepare(
+              `SELECT id, content, source, ai_summary, created_at
+               FROM raw_logs
+               WHERE source != 'quick_action'
+               ORDER BY id DESC
+               LIMIT 30`,
+            )
+            .all()
+        : undefined;
+    userPrompt += `\n当前活跃任务：${JSON.stringify(activeTasks)}\n有效个人记忆：${JSON.stringify(memories)}${recentLogs ? `\n近期记录：${JSON.stringify(recentLogs)}` : ''}`;
   } else if (type === 'evening') {
     const todayLogs = db
       .prepare(
@@ -133,11 +145,33 @@ export async function runReview(
     };
   }
 
+  const persisted = await persistReviewResult(db, type, parsed, timeCtx, {
+    notify: true,
+    fetchFn: opts.fetchFn,
+  });
+
+  return {
+    skipped: false,
+    dryRun: false,
+    silent: persisted.silent,
+    review: persisted.review,
+    ...(persisted.pushErrors.length > 0 ? { pushErrors: persisted.pushErrors } : {}),
+  };
+}
+
+export async function persistReviewResult(
+  db: DatabaseSync,
+  type: ReviewType,
+  parsed: ReviewerResponse,
+  timeCtx: TimeContext,
+  opts: { notify?: boolean; fetchFn?: typeof fetch } = {},
+): Promise<{ silent: boolean; review: ReviewItem; pushErrors: string[] }> {
+  const isSilent = parsed.silent || parsed.message.trim() === '';
   const content = isSilent ? 'SILENT' : parsed.message.trim();
   let insertedId = 0;
 
   inTransaction(db, () => {
-    if (!isSilent && type === 'morning') {
+    if (!isSilent) {
       if (parsed.daily_brief?.trim()) {
         setSetting(db, 'daily_brief', parsed.daily_brief.trim());
       }
@@ -155,14 +189,13 @@ export async function runReview(
           for (const id of validIds) markStmt.run(id);
         }
       }
-    }
-
-    if (!isSilent && type === 'salvage' && parsed.zombies && parsed.zombies.length > 0) {
-      const updateZombie = db.prepare(
-        `UPDATE tasks SET zombie_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'`,
-      );
-      for (const z of parsed.zombies) {
-        updateZombie.run(z.reason, timeCtx.iso, z.task_id);
+      if (parsed.zombies && parsed.zombies.length > 0) {
+        const updateZombie = db.prepare(
+          `UPDATE tasks SET zombie_reason = ?, updated_at = ? WHERE id = ? AND status = 'active'`,
+        );
+        for (const z of parsed.zombies) {
+          updateZombie.run(z.reason, timeCtx.iso, z.task_id);
+        }
       }
     }
 
@@ -176,7 +209,7 @@ export async function runReview(
   });
 
   let pushErrors: string[] = [];
-  if (!isSilent) {
+  if (!isSilent && opts.notify !== false) {
     const pushConfig = readPushConfig(db);
     const outcome = await dispatchOptionalPush(pushConfig, type, content, opts.fetchFn);
     pushErrors = outcome.errors;
@@ -192,11 +225,9 @@ export async function runReview(
     .get(insertedId) as unknown as ReviewItem;
 
   return {
-    skipped: false,
-    dryRun: false,
     silent: isSilent,
     review: { ...row },
-    ...(pushErrors.length > 0 ? { pushErrors } : {}),
+    pushErrors,
   };
 }
 

@@ -2,9 +2,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { isBearerAuthenticated, isWebAuthenticated } from '../auth.js';
 import type { AiJobQueue } from '../ai/queue.js';
-import { isAiConfigured } from '../ai/settings.js';
+import { isAiConfigured, readAiMode } from '../ai/settings.js';
 import { getTimeContext } from '../time.js';
-import type { LogSource } from '../../shared/types.js';
+import { DateStrSchema, type LogSource } from '../../shared/types.js';
+
+const VALID_STATUSES = new Set(['pending', 'processed', 'skipped', 'failed']);
 
 export function createLogRoutes(
   db: DatabaseSync,
@@ -49,7 +51,7 @@ export function createLogRoutes(
       )
       .get(id) as Record<string, unknown>;
 
-    if (isAiConfigured(db)) {
+    if (readAiMode(db) === 'api' && isAiConfigured(db)) {
       queue.scheduleReduce();
     }
 
@@ -59,48 +61,59 @@ export function createLogRoutes(
   app.get('/', (c) => {
     const rawLimit = Number.parseInt(c.req.query('limit') ?? '50', 10);
     const rawOffset = Number.parseInt(c.req.query('offset') ?? '0', 10);
-    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 50;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 200) : 50;
     const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
     const q = (c.req.query('q') ?? '').trim();
+    const from = (c.req.query('from') ?? '').trim();
+    const to = (c.req.query('to') ?? '').trim();
+    const status = (c.req.query('status') ?? '').trim();
 
-    if (q) {
-      const totalRow = db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM raw_logs
-           WHERE instr(lower(content), lower(?)) > 0
-              OR instr(lower(coalesce(ai_summary, '')), lower(?)) > 0`,
-        )
-        .get(q, q) as { cnt: number };
-
-      const rows = db
-        .prepare(
-          `SELECT id, content, source, process_status, ai_summary, error_detail, created_at
-           FROM raw_logs
-           WHERE instr(lower(content), lower(?)) > 0
-              OR instr(lower(coalesce(ai_summary, '')), lower(?)) > 0
-           ORDER BY id DESC
-           LIMIT ? OFFSET ?`,
-        )
-        .all(q, q, limit, offset) as Array<Record<string, unknown>>;
-
-      return c.json({
-        logs: rows.map((r) => ({ ...r })),
-        total: totalRow.cnt,
-      });
+    if (from && !DateStrSchema.safeParse(from).success) {
+      return c.json({ error: 'from 必须是 YYYY-MM-DD 格式' }, 400);
+    }
+    if (to && !DateStrSchema.safeParse(to).success) {
+      return c.json({ error: 'to 必须是 YYYY-MM-DD 格式' }, 400);
+    }
+    if (status && !VALID_STATUSES.has(status)) {
+      return c.json({ error: '无效的 status 筛选值' }, 400);
     }
 
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (q) {
+      clauses.push(
+        "(instr(lower(content), lower(?)) > 0 OR instr(lower(coalesce(ai_summary, '')), lower(?)) > 0)",
+      );
+      params.push(q, q);
+    }
+    if (from) {
+      clauses.push('substr(created_at, 1, 10) >= ?');
+      params.push(from);
+    }
+    if (to) {
+      clauses.push('substr(created_at, 1, 10) <= ?');
+      params.push(to);
+    }
+    if (status) {
+      clauses.push('process_status = ?');
+      params.push(status);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const totalRow = db
-      .prepare('SELECT COUNT(*) AS cnt FROM raw_logs')
-      .get() as { cnt: number };
+      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs ${whereSql}`)
+      .get(...params) as { cnt: number };
+
     const rows = db
       .prepare(
         `SELECT id, content, source, process_status, ai_summary, error_detail, created_at
          FROM raw_logs
+         ${whereSql}
          ORDER BY id DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(limit, offset) as Array<Record<string, unknown>>;
+      .all(...params, limit, offset) as Array<Record<string, unknown>>;
 
     return c.json({
       logs: rows.map((r) => ({ ...r })),

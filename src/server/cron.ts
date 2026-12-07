@@ -4,6 +4,7 @@ import type { ReviewType } from '../shared/types.js';
 import { getSetting } from './db.js';
 import type { AiJobQueue } from './ai/queue.js';
 import { runReview } from './ai/reviewer.js';
+import { readAiMode } from './ai/settings.js';
 import { resolveTimeZone } from './time.js';
 
 export function validateCronExpr(expr: string): string | null {
@@ -31,6 +32,10 @@ export class CronManager {
 
   reload(): void {
     this.stopAll();
+
+    if (readAiMode(this.db) === 'external') {
+      return;
+    }
 
     const entries: Array<{ type: ReviewType; expr: string }> = [
       { type: 'morning', expr: getSetting(this.db, 'cron_morning') ?? '0 9 * * *' },
