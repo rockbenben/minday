@@ -1,7 +1,7 @@
 {
-  "name": "流记 · AI 个人助理",
-  "short_name": "流记",
-  "description": "AI-Native 流式记录与主动回顾系统",
+  "name": "minday · AI 思考记录与主动回顾",
+  "short_name": "minday",
+  "description": "AI 思考记录、梳理与主动回顾系统",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090b",

@@ -12,7 +12,7 @@ import { readAiMode } from '../ai/settings.js';
 import { getSetting, wakeExpiredSnoozedTasks } from '../db.js';
 import { addDaysToDateStr, buildLogTimeAnchors, getTimeContext } from '../time.js';
 
-const AGENT_GUIDE_MARKDOWN = `# 流记 · 外部 Agent 接入指南
+const AGENT_GUIDE_MARKDOWN = `# minday · 外部 Agent 接入指南
 
 本系统支持由外部订阅 Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）通过 \`Authorization: Bearer <api_token>\` 直接读取上下文、执行增量任务整理，并将总结/晨报/打捞建议推送到 Web 页面顶部简报卡，从而免去内置 API 额度消耗。
 

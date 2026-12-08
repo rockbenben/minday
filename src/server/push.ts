@@ -18,7 +18,7 @@ export async function dispatchOptionalPush(
   message: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<PushOutcome> {
-  const title = `助理简报 · ${REVIEW_LABEL[type]}`;
+  const title = `minday · ${REVIEW_LABEL[type]}`;
   const tasks: Array<Promise<void>> = [];
   const errors: string[] = [];
 

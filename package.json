@@ -1,8 +1,8 @@
 {
-  "name": "ai-stream-todo",
+  "name": "minday",
   "version": "1.0.0",
   "private": true,
-  "description": "AI-Native 流式记录与主动回顾系统",
+  "description": "AI 思考记录、梳理与主动回顾系统",
   "license": "MIT",
   "type": "module",
   "engines": {

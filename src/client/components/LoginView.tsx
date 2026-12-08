@@ -33,7 +33,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
     <div className="min-h-screen flex items-center justify-center px-4 bg-[#09090b]">
       <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#141417] p-6 shadow-2xl">
         <div className="mb-5">
-          <div className="text-base font-medium text-zinc-100">流记 · AI 个人助理</div>
+          <div className="text-base font-medium text-zinc-100">minday · AI 思考记录与主动回顾</div>
           <div className="mt-1 text-xs text-zinc-400">输入容器访问密码以继续</div>
         </div>
         <div className="space-y-3">

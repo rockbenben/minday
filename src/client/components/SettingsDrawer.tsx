@@ -118,7 +118,7 @@ export function SettingsDrawer({
     : '';
 
   const agentPromptSnippet = stored
-    ? `请帮我接入并整理「流记」个人助理系统（地址：${window.location.origin}）。\n鉴权请求头：Authorization: Bearer ${stored.apiToken}\n\n步骤：\n1. 先请求 GET ${window.location.origin}/api/agent/guide 查看完整协议与示例；\n2. 请求 GET ${window.location.origin}/api/agent/context（支持 ?from=YYYY-MM-DD&to=YYYY-MM-DD&include_archived=1）读取待整理日志、任务与记忆；\n3. 如有待整理日志，通过 POST ${window.location.origin}/api/agent/patch 提交增量 Patch Ops（对纯碎碎念用 noop，不强造待办）；\n4. 如需生成回顾、晨晚报或阶段总结，通过 POST ${window.location.origin}/api/agent/review 写回页面顶部简报卡。`
+    ? `请帮我接入并整理 minday 个人助理系统（地址：${window.location.origin}）。\n鉴权请求头：Authorization: Bearer ${stored.apiToken}\n\n步骤：\n1. 先请求 GET ${window.location.origin}/api/agent/guide 查看完整协议与示例；\n2. 请求 GET ${window.location.origin}/api/agent/context（支持 ?from=YYYY-MM-DD&to=YYYY-MM-DD&include_archived=1）读取待整理日志、任务与记忆；\n3. 如有待整理日志，通过 POST ${window.location.origin}/api/agent/patch 提交增量 Patch Ops（对纯碎碎念用 noop，不强造待办）；\n4. 如需生成回顾、晨晚报或阶段总结，通过 POST ${window.location.origin}/api/agent/review 写回页面顶部简报卡。`
     : '';
 
   return (

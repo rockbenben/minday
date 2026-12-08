@@ -126,7 +126,7 @@ export function CaptureBox({
         <div className="flex items-center gap-2.5">
           <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
           <h1 className="text-base font-medium tracking-tight text-zinc-100 m-0">
-            流记
+            minday
           </h1>
           {renderStatusPill()}
         </div>
