@@ -385,6 +385,9 @@ export const ReviewerResponseSchema = z.object({
 ├── compose.yaml              # init: true + host.docker.internal 映射 + ./data:/app/data 持久化
 ├── .dockerignore
 ├── .env.example
+├── .github/
+│   ├── workflows/ci.yml      # push / PR：typecheck + 单测
+│   └── workflows/docker.yml  # Release 发布或手动触发：多架构镜像推送 GHCR 与 Docker Hub
 ├── src/
 │   ├── shared/
 │   │   ├── providerCatalog.generated.ts  # ⚠ 由 web-tools-by-ai 的 yarn sync:providers 自动同步生成
@@ -420,6 +423,7 @@ export const ReviewerResponseSchema = z.object({
 
 * **`Dockerfile` 要点**：基于 `node:24-bookworm-slim` 多阶段构建；运行阶段设置 `ENV NODE_ENV=production IN_DOCKER=1`，预先创建 `/app/data` 并赋予权限，内置 `HEALTHCHECK` 请求 `http://127.0.0.1:3000/api/health`。
 * **`compose.yaml` 要点**：开启 `init: true`、`restart: unless-stopped`，配置 `extra_hosts: ["host.docker.internal:host-gateway"]` 以便容器直连宿主机 Ollama / LM Studio，挂载 `${DATA_DIR:-./data}:/app/data`。
+* **镜像发布流程**：`.github/workflows/docker.yml` 在 GitHub Release 发布或手动触发时，读取 `package.json` 版本号生成 semver tag（`1.2.3` / `1.2` / `1` / `latest`），构建 `linux/amd64` + `linux/arm64` 双架构镜像并推送到 `ghcr.io/rockbenben/minday` 与 Docker Hub（`DOCKERHUB_USERNAME` 变量 + `DOCKERHUB_TOKEN` 密钥）；构建阶段固定在原生平台，arm64 不重复跑 `npm ci` / `tsc` / `vite`。`compose.yaml` 的 `image` 与发布镜像同名，无源码时可直接 `docker compose pull`。
 * **路由优先级与优雅停机**：`/api/*` 未命中一律回 JSON `404`（不回退 `index.html`）；其余 GET 静态托管 `dist/client` 并回退 SPA；收到 `SIGTERM/SIGINT` 时停止 `croner`、关闭 HTTP 监听并等待 `aiJobQueue` 当前执行中的任务落库后干净退出。
 
 ---

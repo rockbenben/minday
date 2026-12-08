@@ -1,5 +1,8 @@
 services:
   app:
+    # 与 .github/workflows/docker.yml 推送到 GHCR 的镜像同名，
+    # 有源码时 `docker compose up -d --build` 本地构建，无源码时 `docker compose pull` 直接用发布镜像。
+    image: ghcr.io/rockbenben/minday:latest
     build: .
     init: true
     restart: unless-stopped

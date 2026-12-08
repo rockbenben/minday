@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck · Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🚚 Check out the repo
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          # 与 Dockerfile 基础镜像、package.json engines 保持一致
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # 打包交给 Dockerfile / docker.yml；这里只挡类型错误与单测回归（vite build 不做完整类型检查）
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test

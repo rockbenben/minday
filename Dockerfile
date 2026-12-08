@@ -1,4 +1,6 @@
-FROM node:24-bookworm-slim AS deps
+# 构建阶段固定在原生平台：产物是与架构无关的 JS，多架构构建时 arm64 不必在 QEMU 下重跑一遍 npm ci / tsc / vite。
+# 最终运行阶段仍按目标架构打镜像（docker.yml 推 linux/amd64 + linux/arm64）。
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 
