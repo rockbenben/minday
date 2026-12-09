@@ -10,6 +10,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import type { SyncState } from '../../shared/types.js';
+import { BrandMark } from './BrandMark.js';
 
 interface CaptureBoxProps {
   syncState: SyncState;
@@ -145,9 +146,9 @@ export function CaptureBox({
   return (
     <header className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
-          <h1 className="text-base font-medium tracking-tight text-zinc-100 m-0">
+        <div className="flex items-center gap-2">
+          <BrandMark size={19} />
+          <h1 className="m-0 text-base font-semibold tracking-[-0.018em] text-zinc-100">
             minday
           </h1>
           {renderStatusPill()}
