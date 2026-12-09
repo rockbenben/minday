@@ -1,56 +1,25 @@
 # Minday 自托管部署（NAS / 家用服务器）
-#
-# 数据只有一份：宿主机的 $DATA_DIR/app.db（SQLite + WAL），容器内对应 /app/data。
-# 升级镜像、重建容器、换机器都不丢数据，定期备份该目录即可。
-#
-# 快速开始：
-#   1. cp .env.example .env
-#   2. 编辑 .env：APP_PASSWORD 必填；NAS 上把 DATA_DIR 改成绝对路径
-#   3. mkdir -p /volume1/docker/minday && sudo chown -R 1000:1000 /volume1/docker/minday
-#      （目录属主不是 1000 时，把 .env 里的 PUID/PGID 改成该目录的 UID/GID）
-#   4. docker compose pull && docker compose up -d
-#   5. 浏览器访问 http://<NAS-IP>:3000
-#
-# 注意：
-#   - $DATA_DIR 必须是 NAS 本地磁盘目录。SMB / NFS 网络挂载上的 SQLite 文件锁不可靠，可能损坏数据库。
-#   - 目录属主与容器内进程 UID 不一致时启动会失败，并提示「数据目录不可写」及补救命令。
-#   - 已有发布镜像时用 pull；想用本地源码构建则执行 docker compose up -d --build。
+# 数据只有一份：DATA_DIR/app.db，其余设置都在网页里改，也存在这个库里。
+# 用法：cp .env.example .env → 填 APP_PASSWORD → docker compose up -d → http://<NAS-IP>:3000
 
 services:
   app:
-    # 与 .github/workflows/docker.yml 推送到 GHCR 的镜像同名。
-    # 有源码时可 `docker compose up -d --build` 本地构建；无源码时 `docker compose pull` 直接用发布镜像。
     image: ghcr.io/rockbenben/minday:latest
+    # 从源码本地构建时用 build，走发布镜像时 docker compose pull 即可
     build: .
     init: true
     restart: unless-stopped
-    # NAS 部署建议：PUID/PGID 设为宿主数据目录属主 UID/GID（`id` / `ls -nd` 可查），
-    # 与镜像内 node 用户（1000:1000）不同时也不会出现写入失败。
+    # 数据目录属主不是 1000 时改成 user: "1026:100"（ls -nd 目录 可查）
     user: "${PUID:-1000}:${PGID:-1000}"
-    extra_hosts:
-      # 容器内调用宿主机 Ollama / LM Studio 时用 host.docker.internal
-      - "host.docker.internal:host-gateway"
     ports:
-      # 宿主机端口由 .env 的 PORT 控制，容器内固定监听 3000
-      - "${BIND_IP:-0.0.0.0}:${PORT:-3000}:3000"
+      # 宿主机端口，容器内固定 3000
+      - "${PORT:-3000}:3000"
     environment:
       TZ: "${TZ:-Asia/Shanghai}"
-      HOST: "${HOST:-0.0.0.0}"
-      APP_PASSWORD: "${APP_PASSWORD:?请先复制 .env.example 为 .env 并设置 APP_PASSWORD}"
-      COOKIE_SECRET: "${COOKIE_SECRET:-}"
-      PUBLIC_URL: "${PUBLIC_URL:-}"
-      AI_MODE: "${AI_MODE:-}"
-      API_TOKEN: "${API_TOKEN:-}"
-      AGENT_WEBHOOK_URL: "${AGENT_WEBHOOK_URL:-}"
-      AGENT_WEBHOOK_SECRET: "${AGENT_WEBHOOK_SECRET:-}"
-      TRUST_PROXY: "${TRUST_PROXY:-}"
-      CORS_ORIGINS: "${CORS_ORIGINS:-}"
-      AI_PROVIDER: "${AI_PROVIDER:-}"
-      AI_BASE_URL: "${AI_BASE_URL:-}"
-      AI_API_KEY: "${AI_API_KEY:-}"
-      AI_MODEL: "${AI_MODEL:-}"
+      APP_PASSWORD: "${APP_PASSWORD:?请先在 .env 里设置 APP_PASSWORD}"
+    extra_hosts:
+      # 容器内用 host.docker.internal 访问宿主机 Ollama / LM Studio
+      - "host.docker.internal:host-gateway"
     volumes:
-      # 数据持久化：NAS 本地目录 => 容器 /app/data/app.db
+      # NAS 本地目录 → 容器 /app/data；默认本文件同级 ./data，也可填绝对路径
       - "${DATA_DIR:-./data}:/app/data"
-    # 收到 SIGTERM 后等待进行中的 AI 整理落库再退出（单次模型请求上限 90s）
-    stop_grace_period: 1m
