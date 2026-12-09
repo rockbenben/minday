@@ -289,6 +289,7 @@ type ThinkingWire = CatalogModel['thinkingWire'];
 export interface ThinkingSpec {
   supported: boolean;
   isKnownCatalog: boolean;
+  isCustomModel: boolean;
   binary: boolean;
   canDisable: boolean;
   levels: readonly AiThinkingLevel[];
@@ -296,10 +297,17 @@ export interface ThinkingSpec {
   wireFor: (level: AiThinkingLevel | undefined) => Record<string, unknown> | undefined;
 }
 
-const ALL_LEVELS: readonly AiThinkingLevel[] = ['off', 'low', 'medium', 'high'];
+type WireLevel = Exclude<AiThinkingLevel, 'auto'>;
+const WIRE_LEVELS: readonly WireLevel[] = ['off', 'low', 'medium', 'high'];
 
-function isThinkingLevel(v: string): v is AiThinkingLevel {
+function isWireLevel(v: string): v is WireLevel {
   return v === 'off' || v === 'low' || v === 'medium' || v === 'high';
+}
+
+function wireHasRealOff(wire: ThinkingWire | undefined): boolean {
+  if (!wire?.off) return false;
+  if (wire.low && JSON.stringify(wire.off) === JSON.stringify(wire.low)) return false;
+  return true;
 }
 
 function cloneWire(obj: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
@@ -313,7 +321,7 @@ function isBinaryWire(
   wire: ThinkingWire | undefined,
 ): boolean {
   if (!canDisable || !wire) return false;
-  const nonOff = levels.filter((l) => l !== 'off');
+  const nonOff = levels.filter((l): l is Exclude<WireLevel, 'off'> => l !== 'auto' && l !== 'off');
   if (nonOff.length < 2) return false;
   const first = wire[nonOff[0]!];
   if (!first) return false;
@@ -331,18 +339,20 @@ function pickBackgroundDefaultLevel(
 ): AiThinkingLevel | undefined {
   if (levels.length === 0) return undefined;
   if (canDisable && levels.includes('off')) return 'off';
-  return levels.find((l) => l !== 'off') ?? levels[0];
+  return levels.find((l) => l !== 'off' && l !== 'auto') ?? levels[0];
 }
 
 function buildCatalogSpec(
   levels: readonly AiThinkingLevel[],
   canDisable: boolean,
   wire: ThinkingWire | undefined,
+  isCustomModel = false,
 ): ThinkingSpec {
   if (levels.length === 0) {
     return {
       supported: false,
       isKnownCatalog: true,
+      isCustomModel,
       binary: false,
       canDisable: false,
       levels: [],
@@ -351,14 +361,19 @@ function buildCatalogSpec(
     };
   }
   const binary = isBinaryWire(canDisable, levels, wire);
+  const defaultLevel =
+    isCustomModel && levels.includes('auto')
+      ? 'auto'
+      : pickBackgroundDefaultLevel(levels, canDisable);
   return {
     supported: true,
     isKnownCatalog: true,
+    isCustomModel,
     binary,
     canDisable,
     levels,
-    defaultLevel: pickBackgroundDefaultLevel(levels, canDisable),
-    wireFor: (level) => (level ? cloneWire(wire?.[level]) : undefined),
+    defaultLevel,
+    wireFor: (level) => (!level || level === 'auto' ? undefined : cloneWire(wire?.[level])),
   };
 }
 
@@ -366,6 +381,7 @@ function genericSpec(): ThinkingSpec {
   return {
     supported: false,
     isKnownCatalog: false,
+    isCustomModel: true,
     binary: false,
     canDisable: true,
     levels: [],
@@ -396,38 +412,54 @@ export function resolveThinkingSpec(
   const sku = trimmedModel ? provider.models.find((m) => m.id === trimmedModel) : undefined;
   if (sku) {
     if (!sku.thinking && !sku.thinkingWire) {
-      return buildCatalogSpec([], false, undefined);
+      return buildCatalogSpec([], false, undefined, false);
     }
     const wire = sku.thinkingWire;
     if (sku.thinkingLevels && sku.thinkingLevels.length > 0) {
-      const levels = sku.thinkingLevels.filter(isThinkingLevel);
-      return buildCatalogSpec(levels, false, wire);
+      const levels = sku.thinkingLevels.filter(isWireLevel);
+      return buildCatalogSpec(levels, false, wire, false);
     }
     if (sku.effortLevels && sku.effortLevels.length > 0) {
-      const levels = ['off', ...sku.effortLevels.filter((x) => x !== 'off')].filter(isThinkingLevel);
-      return buildCatalogSpec(levels, true, wire);
+      const levels = ['off', ...sku.effortLevels.filter((x) => x !== 'off')].filter(isWireLevel);
+      return buildCatalogSpec(levels, true, wire, false);
     }
-    const levels = ALL_LEVELS.filter((k) => !wire || wire[k] !== undefined);
-    return buildCatalogSpec(levels, levels.includes('off'), wire);
+    const canDisable = wire ? wireHasRealOff(wire) : true;
+    const levels = WIRE_LEVELS.filter((k) => (!wire || wire[k] !== undefined) && (k !== 'off' || canDisable));
+    return buildCatalogSpec(levels, canDisable, wire, false);
   }
 
   const fallbackWire = wireFromProviderRules(provider, trimmedModel);
   if (fallbackWire) {
-    const levels = ALL_LEVELS.filter((k) => fallbackWire[k] !== undefined);
-    return buildCatalogSpec(levels, levels.includes('off'), fallbackWire);
+    const canDisable = wireHasRealOff(fallbackWire);
+    const wireLevels = WIRE_LEVELS.filter(
+      (k) => fallbackWire[k] !== undefined && (k !== 'off' || canDisable),
+    );
+    const levels: readonly AiThinkingLevel[] = wireLevels.length > 0 ? ['auto', ...wireLevels] : [];
+    return buildCatalogSpec(levels, canDisable, fallbackWire, true);
   }
 
   return genericSpec();
 }
 
 function clampLevel(spec: ThinkingSpec, target: AiThinkingLevel): AiThinkingLevel {
+  if (target === 'auto') {
+    return spec.levels.includes('auto') ? 'auto' : (spec.defaultLevel ?? spec.levels[0]!);
+  }
   if (spec.binary && target !== 'off') {
-    return spec.levels.includes('medium') ? 'medium' : (spec.levels.find((l) => l !== 'off') ?? spec.levels[0]!);
+    return spec.levels.includes('medium')
+      ? 'medium'
+      : (spec.levels.find((l) => l !== 'off' && l !== 'auto') ?? spec.levels[0]!);
   }
   if (spec.levels.includes(target)) return target;
-  if (target === 'off') return spec.levels[0]!;
-  if (target === 'medium') return spec.levels.includes('low') ? 'low' : spec.levels[0]!;
-  if (target === 'low') return spec.levels.find((l) => l !== 'off') ?? spec.levels[0]!;
+  if (target === 'off') return spec.levels.find((l) => l !== 'auto') ?? spec.levels[0]!;
+  if (target === 'medium') {
+    return spec.levels.includes('low')
+      ? 'low'
+      : (spec.levels.find((l) => l !== 'auto') ?? spec.levels[0]!);
+  }
+  if (target === 'low') {
+    return spec.levels.find((l) => l !== 'off' && l !== 'auto') ?? spec.levels[0]!;
+  }
   return spec.levels[spec.levels.length - 1]!;
 }
 

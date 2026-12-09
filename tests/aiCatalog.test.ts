@@ -67,6 +67,70 @@ describe('aiCatalog adapter', () => {
     );
     expect(opusSpec.canDisable).toBe(false);
     expect(opusSpec.defaultLevel).toBe('low');
+
+    for (const mmModel of ['MiniMax-M3.1-Flash', 'MiniMax-M4']) {
+      const mmSpec = resolveThinkingSpec('https://api.minimax.cn/v1', mmModel, 'openai');
+      expect(mmSpec.canDisable).toBe(false);
+      expect(mmSpec.defaultLevel).toBe('low');
+      const mm = reconcileThinking('https://api.minimax.cn/v1', mmModel, undefined, true, 'openai');
+      expect(mm.thinking).toBe('low');
+      expect(mm.thinkingParams).toEqual({ thinking: { type: 'adaptive' }, reasoning_effort: 'low' });
+    }
+  });
+
+  it('defaults unlisted custom models to auto without thinkingParams, and distinguishes real vs fake off', () => {
+    for (const [url, model, protocol, offParams] of [
+      ['https://api.openai.com/v1', 'gpt-9-custom', 'openai', { reasoning_effort: 'none' }],
+      ['https://openrouter.ai/api/v1', 'vendor/new-model', 'openai', { reasoning: { enabled: false } }],
+      ['https://api.anthropic.com/v1', 'claude-opus-5-20990101', 'anthropic', { thinking: { type: 'disabled' } }],
+    ] as const) {
+      const spec = resolveThinkingSpec(url, model, protocol);
+      expect(spec.isCustomModel).toBe(true);
+      expect(spec.canDisable).toBe(true);
+      expect(spec.defaultLevel).toBe('auto');
+      expect(spec.levels[0]).toBe('auto');
+      expect(spec.levels).toContain('off');
+
+      const autoRes = reconcileThinking(url, model, undefined, true, protocol);
+      expect(autoRes.thinking).toBe('auto');
+      expect(autoRes.thinkingParams).toBeUndefined();
+
+      const offRes = reconcileThinking(url, model, 'off', true, protocol);
+      expect(offRes.thinking).toBe('off');
+      expect(offRes.thinkingParams).toEqual(offParams);
+    }
+
+    // MiniMax / Zhipu 等强制思考兜底服务商：手填默认 auto，且不渲染假的「关闭」选项
+    for (const [url, model, lowParams] of [
+      ['https://api.minimax.cn/v1', 'MiniMax-M5-preview', { thinking: { type: 'adaptive' }, reasoning_effort: 'low' }],
+      ['https://open.bigmodel.cn/api/paas/v4', 'glm-5.9-custom', { thinking: { type: 'enabled' }, reasoning_effort: 'low' }],
+    ] as const) {
+      const spec = resolveThinkingSpec(url, model, 'openai');
+      expect(spec.isCustomModel).toBe(true);
+      expect(spec.canDisable).toBe(false);
+      expect(spec.defaultLevel).toBe('auto');
+      expect(spec.levels).not.toContain('off');
+      expect(reconcileThinking(url, model, undefined, true, 'openai')).toEqual({ thinking: 'auto' });
+      expect(reconcileThinking(url, model, 'off', true, 'openai')).toEqual({
+        thinking: 'low',
+        thinkingParams: lowParams,
+      });
+    }
+
+    // 存量 'auto' 落到在册模型时归一为后台默认档
+    const listedAuto = reconcileThinking(
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      'qwen3.8-flash',
+      'auto',
+      true,
+      'openai',
+    );
+    expect(listedAuto.thinking).toBe('off');
+    expect(listedAuto.thinkingParams).toEqual({ enable_thinking: false });
+
+    // 二元思考服务商（DeepSeek）无论在册或手填均保持 binary=true
+    expect(resolveThinkingSpec('https://api.deepseek.com', 'deepseek-flash', 'openai').binary).toBe(true);
+    expect(resolveThinkingSpec('https://api.deepseek.com', 'deepseek-custom', 'openai').binary).toBe(true);
   });
 
   it('rewrites loopback URLs to host.docker.internal cleanly', () => {

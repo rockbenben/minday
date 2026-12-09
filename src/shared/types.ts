@@ -196,7 +196,7 @@ export const TaskActionSchema = z.enum([
 
 export type TaskAction = z.infer<typeof TaskActionSchema>;
 
-export type AiThinkingLevel = 'off' | 'low' | 'medium' | 'high';
+export type AiThinkingLevel = 'auto' | 'off' | 'low' | 'medium' | 'high';
 export type AiProtocol = 'openai' | 'anthropic';
 
 export interface AiEndpoint {

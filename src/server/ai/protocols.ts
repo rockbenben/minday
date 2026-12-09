@@ -45,6 +45,9 @@ export function messagesUrl(baseUrl: string): string {
 }
 
 function resolveThinkingBody(endpoint: AiEndpoint): Record<string, unknown> {
+  if (endpoint.thinking === 'auto') {
+    return {};
+  }
   if (endpoint.thinkingParams && Object.keys(endpoint.thinkingParams).length > 0) {
     return endpoint.thinkingParams;
   }

@@ -51,6 +51,7 @@ interface AiSettingsSectionProps {
 
 const PRESET_GROUPS: readonly AiPresetGroup[] = ['cloud', 'aggregator', 'local', 'coding'];
 const THINKING_LABEL: Record<AiThinkingLevel, string> = {
+  auto: '自动',
   off: '关闭',
   low: '低',
   medium: '中',
@@ -185,7 +186,10 @@ export function AiSettingsSection({
   };
 
   const handleModelChange = (model: string) => {
-    const synced = reconcileThinking(rec.baseUrl, model, rec.thinking, true, rec.protocol);
+    const nextSpec = resolveThinkingSpec(rec.baseUrl, model, rec.protocol);
+    // 在册模型与手填模型的默认策略不同（在册默认关闭/最低，手填默认自动）：跨界切换时重置为新目标的默认值
+    const nextInput = thinkingSpec.isCustomModel !== nextSpec.isCustomModel ? undefined : rec.thinking;
+    const synced = reconcileThinking(rec.baseUrl, model, nextInput, true, rec.protocol);
     updateCurrentEndpoint({
       ...rec,
       model,
@@ -450,26 +454,45 @@ export function AiSettingsSection({
         />
       )}
 
-      {thinkingSpec.supported && thinkingSpec.levels.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2">
-          <div>
-            <div className="text-xs text-zinc-300">推理思考强度</div>
-            <div className="text-[11px] text-zinc-500">
-              后台整理默认优先关闭或最低档以保障响应速度
-            </div>
-          </div>
-          <Radio.Group
-            size="small"
-            value={rec.thinking ?? thinkingSpec.defaultLevel}
-            onChange={(e) => handleThinkingChange(e.target.value as AiThinkingLevel)}
-            optionType="button"
-            options={thinkingSpec.levels.map((l) => ({
+      {thinkingSpec.supported && thinkingSpec.levels.length > 0 && (() => {
+        const thinkingOptions = thinkingSpec.binary
+          ? thinkingSpec.levels.reduce<Array<{ label: string; value: AiThinkingLevel }>>((acc, l) => {
+              if (l === 'auto' || l === 'off') {
+                acc.push({ label: THINKING_LABEL[l], value: l });
+              } else if (!acc.some((o) => o.value === 'medium')) {
+                acc.push({ label: '开启', value: 'medium' });
+              }
+              return acc;
+            }, [])
+          : thinkingSpec.levels.map((l) => ({
               label: THINKING_LABEL[l],
               value: l,
-            }))}
-          />
-        </div>
-      )}
+            }));
+        const rawThinking = rec.thinking ?? thinkingSpec.defaultLevel;
+        const selectedThinking =
+          thinkingSpec.binary && rawThinking && rawThinking !== 'auto' && rawThinking !== 'off'
+            ? 'medium'
+            : rawThinking;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2">
+            <div>
+              <div className="text-xs text-zinc-300">推理思考强度</div>
+              <div className="text-[11px] text-zinc-500">
+                {thinkingSpec.isCustomModel
+                  ? '自定义模型默认「自动」（不传思考参数，跟随模型默认）；可按需手动切换'
+                  : '后台整理默认优先关闭或最低档以保障响应速度'}
+              </div>
+            </div>
+            <Radio.Group
+              size="small"
+              value={selectedThinking}
+              onChange={(e) => handleThinkingChange(e.target.value as AiThinkingLevel)}
+              optionType="button"
+              options={thinkingOptions}
+            />
+          </div>
+        );
+      })()}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
