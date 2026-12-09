@@ -1,4 +1,4 @@
-import { isLoopbackUrl, reconcileThinking } from '../../shared/aiCatalog.js';
+import { isLoopbackUrl, reconcileThinking, resolveThinkingSpec } from '../../shared/aiCatalog.js';
 import type { AiEndpoint } from '../../shared/types.js';
 import { configProblem } from './settings.js';
 
@@ -59,6 +59,29 @@ function resolveThinkingBody(endpoint: AiEndpoint): Record<string, unknown> {
     endpoint.protocol,
   );
   return reconciled.thinkingParams ?? {};
+}
+
+function anthropicMaxTokens(
+  endpoint: AiEndpoint,
+  thinking: Record<string, unknown>,
+  requested: number,
+): number {
+  const thinkingObj = thinking.thinking as { type?: unknown; budget_tokens?: unknown } | undefined;
+  const spec =
+    thinkingObj?.type !== 'disabled'
+      ? resolveThinkingSpec(endpoint.baseUrl, endpoint.model, 'anthropic')
+      : undefined;
+  const mayThink =
+    typeof thinkingObj?.budget_tokens === 'number' ||
+    thinkingObj?.type === 'adaptive' ||
+    thinkingObj?.type === 'enabled' ||
+    thinkingObj?.type === 'between_tools' ||
+    endpoint.thinking === 'auto' ||
+    Boolean(spec?.supported && !spec.canDisable);
+  if (!mayThink) return requested;
+  const budgetFloor =
+    typeof thinkingObj?.budget_tokens === 'number' ? thinkingObj.budget_tokens + 4096 : 0;
+  return Math.max(requested, 16384, budgetFloor);
 }
 
 function extractOpenAiContent(data: Record<string, unknown>): string {
@@ -139,7 +162,7 @@ export async function callLlm(
       body = {
         ...thinking,
         model: endpoint.model.trim(),
-        max_tokens: maxTokens,
+        max_tokens: anthropicMaxTokens(endpoint, thinking, maxTokens),
         ...(system ? { system } : {}),
         messages: turns,
       };
