@@ -51,7 +51,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 ### 方式 A：Streamable HTTP MCP（推荐，即插即用）
 - Endpoint：\`POST ${cleanBase}/api/mcp\`
 - Header：\`Authorization: Bearer <api_token>\`
-- 暴露工具：\`minday_get_guide\`、\`minday_get_jobs\`、\`minday_claim_job\`、\`minday_complete_job\`、\`minday_get_context\`、\`minday_add_log\`、\`minday_search_logs\`、\`minday_apply_patch\`、\`minday_publish_review\`、\`minday_task_action\`、\`minday_mark_review_read\`、\`minday_get_settings\`、\`minday_update_settings\`。
+- 暴露工具：\`minday_get_guide\`、\`minday_get_jobs\`、\`minday_claim_job\`、\`minday_complete_job\`、\`minday_fail_job\`、\`minday_get_context\`、\`minday_add_log\`、\`minday_search_logs\`、\`minday_apply_patch\`、\`minday_publish_review\`、\`minday_task_action\`、\`minday_mark_review_read\`、\`minday_list_reviews\`、\`minday_list_memories\`、\`minday_manage_memory\`、\`minday_get_settings\`、\`minday_update_settings\`。
 
 ### 方式 B：REST API
 1. \`GET /api/agent/jobs\`：检查是否有待处理作业（\`pending_logs_count\` 与 \`jobs\` 队列，无活可直接退出省额度）。

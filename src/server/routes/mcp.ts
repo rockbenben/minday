@@ -10,6 +10,7 @@ import {
 import {
   claimAgentJob,
   completeAgentJob,
+  failAgentJob,
   listOpenAgentJobs,
   touchAgentSeen,
 } from '../agentJobs.js';
@@ -28,7 +29,7 @@ import type { AiJobQueue } from '../ai/queue.js';
 import { readAiMode } from '../ai/settings.js';
 import type { CronManager } from '../cron.js';
 import type { EventHub } from '../events.js';
-import { resolvePublicBaseUrl } from '../network.js';
+import { resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
 import { getTimeContext } from '../time.js';
 
 interface JsonRpcRequest {
@@ -80,6 +81,18 @@ const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: 'minday_fail_job',
+    description: 'Mark an agent job as failed with a human-readable error detail.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'integer', description: 'Job ID to fail' },
+        error_detail: { type: 'string', description: 'Failure reason summary' },
+      },
+      required: ['job_id'],
+    },
+  },
+  {
     name: 'minday_get_context',
     description: 'Get pending logs (with per-log date anchors), open/closed tasks, zombie candidates, memories, recent reviews, and schedule.',
     inputSchema: {
@@ -124,7 +137,34 @@ const MCP_TOOLS: McpToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        ops: { type: 'array', description: 'Array of Patch Ops objects', items: { type: 'object' } },
+        ops: {
+          type: 'array',
+          description: 'Array of Patch Ops objects. source_log_id is optional for direct agent operations (except noop).',
+          items: {
+            type: 'object',
+            properties: {
+              op: {
+                type: 'string',
+                enum: ['create', 'update', 'complete', 'drop', 'snooze', 'add_memory', 'archive_memory', 'noop'],
+              },
+              source_log_id: { type: 'integer' },
+              task_id: { type: 'string' },
+              title: { type: 'string' },
+              context: { type: 'string' },
+              context_append: { type: 'string' },
+              due_date: { type: ['string', 'null'] },
+              snooze_until: { type: 'string' },
+              reopen: { type: 'boolean' },
+              increment_mention: { type: 'boolean' },
+              clear_zombie: { type: 'boolean' },
+              zombie_reason: { type: ['string', 'null'] },
+              content: { type: 'string' },
+              memory_id: { type: 'integer' },
+              reason: { type: 'string' },
+            },
+            required: ['op'],
+          },
+        },
         processed_log_ids: { type: 'array', items: { type: 'integer' } },
         daily_focus_ids: { type: 'array', items: { type: 'string' }, description: 'Up to 3 active task IDs; [] clears focus' },
         daily_brief: { type: 'string', description: 'Short daily brief <=45 chars' },
@@ -187,6 +227,38 @@ const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: 'minday_list_reviews',
+    description: 'List recent non-silent reviews (morning/evening/salvage/summary).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', description: 'Max items (1-50, default 20)' },
+      },
+    },
+  },
+  {
+    name: 'minday_list_memories',
+    description: 'List personal background memory notes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        include_archived: { type: 'boolean', description: 'Include archived memories (active = 0)' },
+      },
+    },
+  },
+  {
+    name: 'minday_manage_memory',
+    description: 'Archive or restore a personal memory note.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        memory_id: { type: 'integer' },
+        action: { type: 'string', enum: ['archive', 'restore'] },
+      },
+      required: ['memory_id', 'action'],
+    },
+  },
+  {
     name: 'minday_get_settings',
     description: 'Read non-secret minday settings (aiMode, cron expressions, publicUrl).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -233,14 +305,6 @@ function toolErr(message: string) {
   };
 }
 
-function requestOrigin(urlStr: string): string | undefined {
-  try {
-    return new URL(urlStr).origin;
-  } catch {
-    return undefined;
-  }
-}
-
 export function createMcpRoutes(
   db: DatabaseSync,
   queue: AiJobQueue,
@@ -258,7 +322,7 @@ export function createMcpRoutes(
   const handleCallTool = async (
     name: string,
     args: Record<string, unknown>,
-    reqUrl: string,
+    reqOrigin: string | undefined,
     headerAgentName?: string,
   ) => {
     const timeCtx = getTimeContext(opts.tz);
@@ -270,7 +334,7 @@ export function createMcpRoutes(
 
     switch (name) {
       case 'minday_get_guide': {
-        const baseUrl = resolvePublicBaseUrl(db, env, requestOrigin(reqUrl));
+        const baseUrl = resolvePublicBaseUrl(db, env, reqOrigin);
         return toolOk(buildAgentGuideMarkdown(baseUrl));
       }
 
@@ -309,6 +373,20 @@ export function createMcpRoutes(
         const jobId = Number(args.job_id);
         if (!Number.isInteger(jobId)) return toolErr('job_id 必须是整数');
         const job = completeAgentJob(db, jobId, timeCtx.iso);
+        if (!job) return toolErr(`作业 #${jobId} 不存在`);
+        opts.events?.emit('jobs', { jobId });
+        opts.events?.emit('dashboard');
+        return toolOk({ ok: true, job });
+      }
+
+      case 'minday_fail_job': {
+        const jobId = Number(args.job_id);
+        if (!Number.isInteger(jobId)) return toolErr('job_id 必须是整数');
+        const detail =
+          typeof args.error_detail === 'string' && args.error_detail.trim()
+            ? args.error_detail.trim()
+            : '外部 Agent 处理失败';
+        const job = failAgentJob(db, jobId, detail, timeCtx.iso);
         if (!job) return toolErr(`作业 #${jobId} 不存在`);
         opts.events?.emit('jobs', { jobId });
         opts.events?.emit('dashboard');
@@ -433,6 +511,50 @@ export function createMcpRoutes(
         return toolOk({ ok: true });
       }
 
+      case 'minday_list_reviews': {
+        const rawLimit = typeof args.limit === 'number' ? Math.floor(args.limit) : 20;
+        const limit = Math.min(Math.max(rawLimit, 1), 50);
+        const rows = db
+          .prepare(
+            `SELECT id, review_type, content, read_at, pushed, created_at
+             FROM reviews
+             WHERE content != 'SILENT'
+             ORDER BY id DESC
+             LIMIT ?`,
+          )
+          .all(limit) as Array<Record<string, unknown>>;
+        return toolOk({ reviews: rows.map((r) => ({ ...r })) });
+      }
+
+      case 'minday_list_memories': {
+        const includeArchived = Boolean(args.include_archived);
+        const rows = db
+          .prepare(
+            `SELECT id, content, source_log_id, active, created_at
+             FROM memory_notes
+             ${includeArchived ? '' : 'WHERE active = 1'}
+             ORDER BY id DESC
+             LIMIT 50`,
+          )
+          .all() as Array<Record<string, unknown>>;
+        return toolOk({ memories: rows.map((r) => ({ ...r })) });
+      }
+
+      case 'minday_manage_memory': {
+        const memoryId = Number(args.memory_id);
+        if (!Number.isInteger(memoryId)) return toolErr('memory_id 必须是整数');
+        if (args.action !== 'archive' && args.action !== 'restore') {
+          return toolErr('action 必须是 archive 或 restore');
+        }
+        const nextActive = args.action === 'restore' ? 1 : 0;
+        const info = db
+          .prepare('UPDATE memory_notes SET active = ? WHERE id = ?')
+          .run(nextActive, memoryId);
+        if (Number(info.changes ?? 0) === 0) return toolErr(`记忆 #${memoryId} 不存在`);
+        opts.events?.emit('dashboard');
+        return toolOk({ ok: true, memory_id: memoryId, active: nextActive });
+      }
+
       case 'minday_get_settings': {
         return toolOk(getSafeAgentSettings(db, env, opts.tz));
       }
@@ -468,7 +590,7 @@ export function createMcpRoutes(
 
   const handleSingleRpc = async (
     req: JsonRpcRequest,
-    reqUrl: string,
+    reqOrigin: string | undefined,
     headerAgentName?: string,
   ): Promise<Record<string, unknown> | null> => {
     const id = req.id !== undefined ? req.id : null;
@@ -520,7 +642,7 @@ export function createMcpRoutes(
       if (!toolName) {
         return jsonRpcError(id, -32602, 'Missing tool name');
       }
-      const res = await handleCallTool(toolName, toolArgs, reqUrl, headerAgentName);
+      const res = await handleCallTool(toolName, toolArgs, reqOrigin, headerAgentName);
       if (!res) {
         return jsonRpcError(id, -32601, `Unknown tool: ${toolName}`);
       }
@@ -554,6 +676,7 @@ export function createMcpRoutes(
     }
 
     const headerAgentName = c.req.header('x-agent-name')?.trim();
+    const reqOrigin = resolveRequestOrigin(c, env);
 
     if (Array.isArray(payload)) {
       if (payload.length === 0) {
@@ -565,7 +688,7 @@ export function createMcpRoutes(
           responses.push(jsonRpcError(null, -32600, 'Invalid Request'));
           continue;
         }
-        const r = await handleSingleRpc(item as JsonRpcRequest, c.req.url, headerAgentName);
+        const r = await handleSingleRpc(item as JsonRpcRequest, reqOrigin, headerAgentName);
         if (r) responses.push(r);
       }
       if (responses.length === 0) {
@@ -578,7 +701,7 @@ export function createMcpRoutes(
       return c.json(jsonRpcError(null, -32600, 'Invalid Request'), 400);
     }
 
-    const resp = await handleSingleRpc(payload as JsonRpcRequest, c.req.url, headerAgentName);
+    const resp = await handleSingleRpc(payload as JsonRpcRequest, reqOrigin, headerAgentName);
     if (!resp) {
       return c.body(null, 202);
     }

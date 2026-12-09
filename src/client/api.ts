@@ -2,6 +2,7 @@ import type {
   AgentJobItem,
   AiEndpoint,
   DashboardResponse,
+  ExternalAgentConfig,
   RawLogItem,
   ReviewItem,
   ReviewType,
@@ -125,6 +126,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ providerId, endpoint }),
     }),
+  testAgentWebhook: (externalAgentConfig: Partial<ExternalAgentConfig>) =>
+    request<{ ok: boolean; status?: number; latencyMs?: number; error?: string }>(
+      '/api/settings/agent-webhook/test',
+      {
+        method: 'POST',
+        body: JSON.stringify(externalAgentConfig),
+      },
+    ),
   rotateToken: () =>
     request<{ apiToken: string }>('/api/settings/token/rotate', { method: 'POST' }),
 };

@@ -52,6 +52,11 @@ export function SettingsDrawer({
   });
   const [saving, setSaving] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [webhookTestResult, setWebhookTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [msgApi, contextHolder] = message.useMessage();
 
   const load = async () => {
@@ -65,6 +70,7 @@ export function SettingsDrawer({
       setCronSalvage(res.cronSalvage);
       setPushConfig(res.pushConfig);
       setExternalAgentConfig(res.externalAgentConfig);
+      setWebhookTestResult(null);
     } catch (err) {
       msgApi.error((err as Error).message);
     }
@@ -113,6 +119,25 @@ export function SettingsDrawer({
       msgApi.error((err as Error).message);
     } finally {
       setRotating(false);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    setWebhookTestResult(null);
+    try {
+      const res = await api.testAgentWebhook(externalAgentConfig);
+      setWebhookTestResult({
+        ok: true,
+        message: `唤醒测试成功（HTTP ${res.status ?? 200}，耗时 ${res.latencyMs ?? 0} ms）`,
+      });
+    } catch (err) {
+      setWebhookTestResult({
+        ok: false,
+        message: (err as Error).message,
+      });
+    } finally {
+      setTestingWebhook(false);
     }
   };
 
@@ -271,20 +296,32 @@ export function SettingsDrawer({
             <>
               <Divider className="!my-4" />
               <div className="space-y-3">
-                <div className="text-sm font-medium text-zinc-200">
-                  外部 Agent 唤醒 Webhook（可选，不填则由外部 Agent 定时轮询 /api/agent/jobs）
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-medium text-zinc-200">
+                    外部 Agent 唤醒 Webhook（可选，不填则由外部 Agent 定时轮询 /api/agent/jobs）
+                  </div>
+                  <Button
+                    size="small"
+                    icon={<ApiOutlined />}
+                    loading={testingWebhook}
+                    disabled={!externalAgentConfig.webhookUrl.trim()}
+                    onClick={() => void handleTestWebhook()}
+                  >
+                    测试唤醒
+                  </Button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <div className="mb-1 text-xs text-zinc-400">Agent 唤醒 Webhook URL</div>
                     <Input
                       value={externalAgentConfig.webhookUrl}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setExternalAgentConfig({
                           ...externalAgentConfig,
                           webhookUrl: e.target.value,
-                        })
-                      }
+                        });
+                        setWebhookTestResult(null);
+                      }}
                       placeholder="http://192.168.1.50:18789/hooks/minday"
                     />
                   </div>
@@ -294,16 +331,24 @@ export function SettingsDrawer({
                     </div>
                     <Input.Password
                       value={externalAgentConfig.webhookSecret}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setExternalAgentConfig({
                           ...externalAgentConfig,
                           webhookSecret: e.target.value,
-                        })
-                      }
+                        });
+                        setWebhookTestResult(null);
+                      }}
                       placeholder="可选，未改动打码串将保留原密钥"
                     />
                   </div>
                 </div>
+                {webhookTestResult && (
+                  <Alert
+                    type={webhookTestResult.ok ? 'success' : 'error'}
+                    showIcon
+                    title={webhookTestResult.message}
+                  />
+                )}
               </div>
             </>
           )}
@@ -418,7 +463,7 @@ export function SettingsDrawer({
                 }
                 placeholder={window.location.origin}
               />
-              {stored.lanUrls.length > 0 && (
+              {stored.lanUrls.length > 0 ? (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] text-zinc-500">检测到局域网地址：</span>
                   {stored.lanUrls.map((u) => (
@@ -433,6 +478,12 @@ export function SettingsDrawer({
                     </Tag>
                   ))}
                 </div>
+              ) : (
+                stored.inDocker && (
+                  <div className="mt-1.5 text-[11px] text-zinc-500">
+                    当前运行在 Docker Bridge 网络下，建议手动填写 NAS 宿主机局域网地址或反代域名（如 http://192.168.1.50:3000）。
+                  </div>
+                )
               )}
             </div>
 

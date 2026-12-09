@@ -12,6 +12,7 @@ export type AppEventListener = (event: AppEvent) => void;
 export class EventHub {
   private seq = 0;
   private readonly listeners = new Set<AppEventListener>();
+  private readonly closeHooks = new Set<() => void>();
 
   emit(type: AppEventType, detail?: Record<string, unknown>): void {
     const evt: AppEvent = {
@@ -34,5 +35,25 @@ export class EventHub {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  registerCloseHook(fn: () => void): () => void {
+    this.closeHooks.add(fn);
+    return () => {
+      this.closeHooks.delete(fn);
+    };
+  }
+
+  closeAll(): void {
+    const hooks = [...this.closeHooks];
+    this.closeHooks.clear();
+    this.listeners.clear();
+    for (const hook of hooks) {
+      try {
+        hook();
+      } catch {
+        // Ignore cleanup errors during shutdown
+      }
+    }
   }
 }

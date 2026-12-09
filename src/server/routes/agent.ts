@@ -26,16 +26,8 @@ import type { AiJobQueue } from '../ai/queue.js';
 import { readAiMode } from '../ai/settings.js';
 import type { CronManager } from '../cron.js';
 import type { EventHub } from '../events.js';
-import { resolvePublicBaseUrl } from '../network.js';
+import { resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
 import { getTimeContext } from '../time.js';
-
-function requestOrigin(urlStr: string): string | undefined {
-  try {
-    return new URL(urlStr).origin;
-  } catch {
-    return undefined;
-  }
-}
 
 export function createAgentRoutes(
   db: DatabaseSync,
@@ -52,14 +44,14 @@ export function createAgentRoutes(
   const app = new Hono();
 
   app.get('/guide', (c) => {
-    const baseUrl = resolvePublicBaseUrl(db, env, requestOrigin(c.req.url));
+    const baseUrl = resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env));
     return c.text(buildAgentGuideMarkdown(baseUrl), 200, {
       'content-type': 'text/markdown; charset=utf-8',
     });
   });
 
   app.get('/skill', (c) => {
-    const baseUrl = resolvePublicBaseUrl(db, env, requestOrigin(c.req.url));
+    const baseUrl = resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env));
     return c.text(buildAgentSkillMarkdown(baseUrl), 200, {
       'content-type': 'text/markdown; charset=utf-8',
       'content-disposition': 'inline; filename="SKILL.md"',

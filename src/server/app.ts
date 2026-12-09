@@ -14,7 +14,7 @@ import type { LlmCaller } from './ai/reducer.js';
 import { configProblem, getActiveAiEndpoint, readAiMode } from './ai/settings.js';
 import type { CronManager } from './cron.js';
 import { EventHub } from './events.js';
-import { resolvePublicBaseUrl } from './network.js';
+import { resolvePublicBaseUrl, resolveRequestOrigin } from './network.js';
 import { createAgentRoutes } from './routes/agent.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
@@ -123,13 +123,21 @@ export function createApp(deps: AppDependencies): Hono {
           c.header('Vary', 'Origin');
         }
         c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-        c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Agent-Name');
+        c.header(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, Accept, X-Agent-Name, Mcp-Session-Id, MCP-Protocol-Version',
+        );
+        c.header('Access-Control-Expose-Headers', 'Mcp-Session-Id');
         c.header('Access-Control-Max-Age', '86400');
       } else if (isBearerCorsPath(path) && (isPreflight || hasBearer)) {
         // Bearer-only cross-origin access without cookies/credentials
         c.header('Access-Control-Allow-Origin', '*');
         c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-        c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Agent-Name');
+        c.header(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, Accept, X-Agent-Name, Mcp-Session-Id, MCP-Protocol-Version',
+        );
+        c.header('Access-Control-Expose-Headers', 'Mcp-Session-Id');
         c.header('Access-Control-Max-Age', '86400');
       }
     }
@@ -182,6 +190,8 @@ export function createApp(deps: AppDependencies): Hono {
   );
 
   app.get('/api/events', requireCaptureAuth, (c) => {
+    c.header('X-Accel-Buffering', 'no');
+    c.header('Cache-Control', 'no-cache, no-transform');
     return streamSSE(c, async (stream) => {
       await stream.writeSSE({
         event: 'connected',
@@ -189,7 +199,28 @@ export function createApp(deps: AppDependencies): Hono {
       });
 
       await new Promise<void>((resolve) => {
-        const unsub = events.subscribe((evt) => {
+        let closed = false;
+        let pingTimer: ReturnType<typeof setInterval> | null = null;
+        let unsub: (() => void) | null = null;
+        let unhook: (() => void) | null = null;
+
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          unsub?.();
+          unsub = null;
+          unhook?.();
+          unhook = null;
+          void stream.close().catch(() => undefined);
+          resolve();
+        };
+
+        unsub = events.subscribe((evt) => {
+          if (closed) return;
           void stream
             .writeSSE({
               event: evt.type,
@@ -197,21 +228,19 @@ export function createApp(deps: AppDependencies): Hono {
               data: JSON.stringify(evt),
             })
             .catch(() => {
-              // Ignore closed stream writes
+              cleanup();
             });
         });
 
-        const pingTimer = setInterval(() => {
+        pingTimer = setInterval(() => {
+          if (closed) return;
           void stream.writeSSE({ event: 'ping', data: '' }).catch(() => {
-            // Ignore closed stream writes
+            cleanup();
           });
         }, 25_000);
 
-        stream.onAbort(() => {
-          clearInterval(pingTimer);
-          unsub();
-          resolve();
-        });
+        unhook = events.registerCloseHook(cleanup);
+        stream.onAbort(cleanup);
       });
     });
   });
@@ -239,19 +268,13 @@ export function createApp(deps: AppDependencies): Hono {
           `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
         )
         .get() as { cnt: number } | undefined;
-      let origin: string | undefined;
-      try {
-        origin = new URL(c.req.url).origin;
-      } catch {
-        origin = undefined;
-      }
       await dispatchExternalAgentWebhook(
         deps.db,
         {
           event: 'manual.reduce',
           job,
           pendingLogsCount: Number(pendingRow?.cnt ?? 0),
-          publicUrl: resolvePublicBaseUrl(deps.db, env, origin),
+          publicUrl: resolvePublicBaseUrl(deps.db, env, resolveRequestOrigin(c, env)),
           nowIso: timeCtx.iso,
         },
         { fetchFn: deps.fetchFn },

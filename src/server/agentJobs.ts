@@ -56,6 +56,43 @@ export interface EnqueueAgentJobInput {
   dedupePending?: boolean;
 }
 
+export function pruneOldAgentJobs(
+  db: DatabaseSync,
+  nowIso: string,
+  opts: { retentionDays?: number; keepLatest?: number } = {},
+): number {
+  const retentionDays = Math.max(1, opts.retentionDays ?? 30);
+  const keepLatest = Math.max(0, opts.keepLatest ?? 200);
+  const nowMs = Date.parse(nowIso);
+  const cutoffMs = (Number.isFinite(nowMs) ? nowMs : Date.now()) - retentionDays * 86_400_000;
+
+  const finished = db
+    .prepare(
+      `SELECT id, updated_at FROM agent_jobs
+       WHERE status IN ('done', 'failed')
+       ORDER BY id DESC`,
+    )
+    .all() as Array<{ id: number; updated_at: string }>;
+
+  const toDelete: number[] = [];
+  for (let i = 0; i < finished.length; i++) {
+    const row = finished[i]!;
+    const ts = Date.parse(row.updated_at);
+    const expiredByAge = Number.isFinite(ts) && ts < cutoffMs;
+    const beyondKeep = i >= keepLatest;
+    if (expiredByAge || beyondKeep) {
+      toDelete.push(row.id);
+    }
+  }
+
+  if (toDelete.length === 0) return 0;
+  const delStmt = db.prepare('DELETE FROM agent_jobs WHERE id = ?');
+  for (const id of toDelete) {
+    delStmt.run(id);
+  }
+  return toDelete.length;
+}
+
 export function enqueueAgentJob(
   db: DatabaseSync,
   input: EnqueueAgentJobInput,
@@ -93,6 +130,7 @@ export function enqueueAgentJob(
         const refreshed = db
           .prepare('SELECT * FROM agent_jobs WHERE id = ?')
           .get(existing.id) as unknown as AgentJobItem;
+        pruneOldAgentJobs(db, input.nowIso);
         return { job: { ...refreshed }, deduplicated: true };
       }
     }
@@ -109,6 +147,7 @@ export function enqueueAgentJob(
     const row = db
       .prepare('SELECT * FROM agent_jobs WHERE id = ?')
       .get(Number(res.lastInsertRowid)) as unknown as AgentJobItem;
+    pruneOldAgentJobs(db, input.nowIso);
     return { job: { ...row }, deduplicated: false };
   });
 }
@@ -297,5 +336,63 @@ export async function dispatchExternalAgentWebhook(
     const errMsg = (err as Error).message || 'Webhook 请求失败';
     console.warn(`[agentWebhook] dispatch error: ${errMsg}`);
     return { sent: false, error: errMsg };
+  }
+}
+
+export async function testExternalAgentWebhook(
+  cfg: { webhookUrl: string; webhookSecret: string; publicUrl: string },
+  opts: { nowIso: string; fetchFn?: typeof fetch },
+): Promise<{ ok: boolean; status?: number; latencyMs?: number; error?: string }> {
+  const webhookUrl = cfg.webhookUrl.trim();
+  if (!webhookUrl) {
+    return { ok: false, error: '请先填写 Agent 唤醒 Webhook URL' };
+  }
+  if (!/^https?:\/\//i.test(webhookUrl)) {
+    return { ok: false, error: 'Webhook URL 必须以 http:// 或 https:// 开头' };
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+  const bodyStr = JSON.stringify({
+    event: 'webhook.test',
+    test: true,
+    public_url: cfg.publicUrl,
+    timestamp: opts.nowIso,
+  });
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+  };
+  const secret = cfg.webhookSecret.trim();
+  if (secret) {
+    headers['authorization'] = `Bearer ${secret}`;
+    const sig = createHmac('sha256', secret).update(bodyStr, 'utf8').digest('hex');
+    headers['x-minday-signature'] = `sha256=${sig}`;
+  }
+
+  const startedAt = Date.now();
+  try {
+    const res = await fetchFn(webhookUrl, {
+      method: 'POST',
+      headers,
+      body: bodyStr,
+      signal: AbortSignal.timeout(10_000),
+    });
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        error: `目标返回 HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, status: res.status, latencyMs };
+  } catch (err) {
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    return {
+      ok: false,
+      latencyMs,
+      error: (err as Error).message || 'Webhook 请求失败',
+    };
   }
 }

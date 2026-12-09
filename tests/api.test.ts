@@ -340,6 +340,9 @@ describe('REST API integration', () => {
     });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('Mcp-Session-Id');
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('MCP-Protocol-Version');
+    expect(preflight.headers.get('access-control-expose-headers')).toContain('Mcp-Session-Id');
     expect(preflight.headers.get('access-control-allow-credentials')).toBeNull();
 
     const bearerCors = await strictApp.request('http://192.168.1.20:3000/api/agent/jobs', {

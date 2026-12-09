@@ -4,6 +4,7 @@ import {
   claimAgentJob,
   completeAgentJob,
   enqueueAgentJob,
+  pruneOldAgentJobs,
 } from '../src/server/agentJobs.js';
 import { AiJobQueue } from '../src/server/ai/queue.js';
 import { runReducerBatch } from '../src/server/ai/reducer.js';
@@ -13,6 +14,7 @@ import { createApp } from '../src/server/app.js';
 import { CronManager } from '../src/server/cron.js';
 import { ensureBootstrapSettings, getSetting, openDb } from '../src/server/db.js';
 import { EventHub } from '../src/server/events.js';
+import { detectLanUrls, isDockerBridgeIp } from '../src/server/network.js';
 
 function setupExternalApp(opts: {
   webhookUrl?: string;
@@ -529,7 +531,7 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     ctx.db.close();
   });
 
-  it('streams SSE events on /api/events', async () => {
+  it('streams SSE events with anti-buffering headers and closes cleanly on shutdown', async () => {
     const ctx = setupExternalApp();
     const ac = new AbortController();
     const res = await ctx.app.request('http://192.168.1.50:3000/api/events', {
@@ -538,6 +540,8 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/event-stream');
+    expect(res.headers.get('x-accel-buffering')).toBe('no');
+    expect(res.headers.get('cache-control')).toContain('no-cache');
 
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
@@ -550,8 +554,189 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     const text2 = decoder.decode(secondChunk.value);
     expect(text2).toContain('event: dashboard');
 
+    // Server shutdown closes SSE stream cleanly without waiting for client abort
+    ctx.events.closeAll();
+    const endChunk = await reader.read();
+    expect(endChunk.done).toBe(true);
+
     ac.abort();
-    await reader.cancel().catch(() => undefined);
+    ctx.db.close();
+  });
+
+  it('supports new MCP tools (fail_job, list_reviews, list_memories, manage_memory), job pruning, Docker LAN filtering, and webhook test', async () => {
+    const webhookHits: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers: Record<string, string> = {};
+      if (init?.headers && !(init.headers instanceof Headers)) {
+        for (const [k, v] of Object.entries(init.headers)) {
+          headers[k.toLowerCase()] = String(v);
+        }
+      }
+      webhookHits.push({ url, headers, body: String(init?.body ?? '') });
+      if (url.includes('fail-endpoint')) {
+        return new Response('err', { status: 502 });
+      }
+      return new Response('ok', { status: 200 });
+    };
+
+    const ctx = setupExternalApp({
+      webhookUrl: 'http://192.168.1.99:18789/hooks/minday',
+      webhookSecret: 'secret-keep-1234',
+      publicUrl: '',
+      fetchFn: mockFetch,
+    });
+    const headers = {
+      'content-type': 'application/json',
+      authorization: `Bearer ${ctx.apiToken}`,
+    };
+
+    // 1. Docker bridge IP filtering
+    expect(isDockerBridgeIp('172.17.0.2')).toBe(true);
+    expect(isDockerBridgeIp('172.31.255.1')).toBe(true);
+    expect(isDockerBridgeIp('192.168.1.50')).toBe(false);
+    expect(
+      detectLanUrls(3000, {
+        inDocker: true,
+        ips: ['172.17.0.2', '172.22.0.5', '192.168.1.50', '10.0.0.8'],
+      }),
+    ).toEqual(['http://192.168.1.50:3000', 'http://10.0.0.8:3000']);
+
+    // 2. X-Forwarded-Proto & X-Forwarded-Host flow into /api/agent/skill when PUBLIC_URL is empty
+    const skillBehindProxy = await ctx.app.request('http://127.0.0.1:3000/api/agent/skill', {
+      headers: {
+        authorization: `Bearer ${ctx.apiToken}`,
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'minday.nas.example.com',
+      },
+    });
+    expect(await skillBehindProxy.text()).toContain('https://minday.nas.example.com');
+
+    // 3. New MCP tools: fail_job, list_reviews, list_memories, manage_memory
+    const j = enqueueAgentJob(ctx.db, {
+      jobType: 'reduce',
+      triggerSource: 'manual',
+      nowIso: '2026-12-09T12:00:00+08:00',
+    });
+    const mcpCall = (id: number, name: string, args: Record<string, unknown>) =>
+      ctx.app.request('http://127.0.0.1:3000/api/mcp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+      });
+
+    const failRes = await mcpCall(10, 'minday_fail_job', {
+      job_id: j.job.id,
+      error_detail: '模型超时',
+    });
+    const failData = JSON.parse(
+      ((await failRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text,
+    ) as { job: { status: string; error_detail: string } };
+    expect(failData.job.status).toBe('failed');
+    expect(failData.job.error_detail).toBe('模型超时');
+
+    ctx.db
+      .prepare(`INSERT INTO memory_notes (content, active, created_at) VALUES ('长期背景', 1, '2026-12-09T10:00:00+08:00')`)
+      .run();
+    const listMemRes = await mcpCall(11, 'minday_list_memories', {});
+    const listMemData = JSON.parse(
+      ((await listMemRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text,
+    ) as { memories: Array<{ id: number }> };
+    expect(listMemData.memories).toHaveLength(1);
+
+    const archMemRes = await mcpCall(12, 'minday_manage_memory', {
+      memory_id: listMemData.memories[0]!.id,
+      action: 'archive',
+    });
+    const archMemData = JSON.parse(
+      ((await archMemRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text,
+    ) as { active: number };
+    expect(archMemData.active).toBe(0);
+
+    await mcpCall(13, 'minday_publish_review', {
+      review_type: 'summary',
+      silent: false,
+      message: '阶段回顾完成',
+      notify: false,
+    });
+    const listRevRes = await mcpCall(14, 'minday_list_reviews', { limit: 10 });
+    const listRevData = JSON.parse(
+      ((await listRevRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text,
+    ) as { reviews: Array<{ content: string }> };
+    expect(listRevData.reviews).toHaveLength(1);
+    expect(listRevData.reviews[0]?.content).toBe('阶段回顾完成');
+
+    // 4. Auto-prune old finished jobs on enqueueAgentJob + keepLatest cap, while preserving pending jobs
+    for (let k = 0; k < 5; k++) {
+      ctx.db
+        .prepare(
+          `INSERT INTO agent_jobs (job_type, trigger_source, status, created_at, updated_at)
+           VALUES ('reduce', 'capture', 'done', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`,
+        )
+        .run();
+    }
+    const pendingKeep = enqueueAgentJob(ctx.db, {
+      jobType: 'morning',
+      triggerSource: 'cron',
+      nowIso: '2026-12-09T12:00:00+08:00',
+    });
+    const oldDoneRemain = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM agent_jobs WHERE status = 'done'`)
+      .get() as { cnt: number };
+    expect(oldDoneRemain.cnt).toBe(0);
+
+    for (let k = 0; k < 4; k++) {
+      ctx.db
+        .prepare(
+          `INSERT INTO agent_jobs (job_type, trigger_source, status, created_at, updated_at)
+           VALUES ('reduce', 'capture', 'done', '2026-12-09T11:00:00+08:00', '2026-12-09T11:00:00+08:00')`,
+        )
+        .run();
+    }
+    const prunedByCount = pruneOldAgentJobs(ctx.db, '2026-12-09T12:00:00+08:00', {
+      retentionDays: 30,
+      keepLatest: 2,
+    });
+    expect(prunedByCount).toBe(3); // 1 failed + 4 done = 5 finished -> keep latest 2
+    const finishedRemain = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM agent_jobs WHERE status IN ('done', 'failed')`)
+      .get() as { cnt: number };
+    expect(finishedRemain.cnt).toBe(2);
+    const stillPending = ctx.db
+      .prepare('SELECT status FROM agent_jobs WHERE id = ?')
+      .get(pendingKeep.job.id) as { status: string } | undefined;
+    expect(stillPending?.status).toBe('pending');
+
+    // 5. POST /api/settings/agent-webhook/test preserves masked secret & reports errors
+    const loginRes = await ctx.app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    const testOk = await ctx.app.request('http://127.0.0.1:3000/api/settings/agent-webhook/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        webhookUrl: 'http://192.168.1.99:18789/hooks/v2',
+        webhookSecret: '••••1234',
+      }),
+    });
+    expect(testOk.status).toBe(200);
+    expect(webhookHits[0]?.headers['authorization']).toBe('Bearer secret-keep-1234');
+    expect(JSON.parse(webhookHits[0]!.body)).toMatchObject({ event: 'webhook.test', test: true });
+
+    const testFail = await ctx.app.request('http://127.0.0.1:3000/api/settings/agent-webhook/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        webhookUrl: 'http://192.168.1.99:18789/fail-endpoint',
+        webhookSecret: '',
+      }),
+    });
+    expect(testFail.status).toBe(400);
+
     ctx.db.close();
   });
 });

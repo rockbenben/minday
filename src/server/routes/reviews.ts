@@ -7,7 +7,7 @@ import type { LlmCaller } from '../ai/reducer.js';
 import { runReview } from '../ai/reviewer.js';
 import { readAiMode } from '../ai/settings.js';
 import type { EventHub } from '../events.js';
-import { resolvePublicBaseUrl } from '../network.js';
+import { resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
 import { getTimeContext } from '../time.js';
 
 export function createReviewRoutes(
@@ -84,19 +84,13 @@ export function createReviewRoutes(
           `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
         )
         .get() as { cnt: number } | undefined;
-      let origin: string | undefined;
-      try {
-        origin = new URL(c.req.url).origin;
-      } catch {
-        origin = undefined;
-      }
       await dispatchExternalAgentWebhook(
         db,
         {
           event: `manual.${parsed.data}`,
           job,
           pendingLogsCount: Number(pendingRow?.cnt ?? 0),
-          publicUrl: resolvePublicBaseUrl(db, env, origin),
+          publicUrl: resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env)),
           nowIso: timeCtx.iso,
         },
         { fetchFn: opts.fetchFn },

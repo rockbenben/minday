@@ -4,15 +4,18 @@ import { Hono } from 'hono';
 import type {
   AiConfigStore,
   AiEndpoint,
+  ExternalAgentConfig,
   SettingsResponse,
   SettingsUpdatePayload,
 } from '../../shared/types.js';
+import { testExternalAgentWebhook } from '../agentJobs.js';
 import { isAuthRequired } from '../auth.js';
 import type { CronManager } from '../cron.js';
 import { validateCronExpr } from '../cron.js';
 import { getSetting, inTransaction, setSetting } from '../db.js';
 import type { EventHub } from '../events.js';
-import { detectLanUrls } from '../network.js';
+import { detectLanUrls, resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
+import { getTimeContext } from '../time.js';
 import { testAiConnection } from '../ai/protocols.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import {
@@ -48,7 +51,7 @@ function buildSettingsResponse(
     cronSalvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
     pushConfig: maskPushConfigForClient(readPushConfig(db)),
     externalAgentConfig: maskExternalAgentConfigForClient(readExternalAgentConfig(db)),
-    lanUrls: detectLanUrls(port),
+    lanUrls: detectLanUrls(port, { inDocker: env.IN_DOCKER === '1' }),
     apiToken: getSetting(db, 'api_token') ?? '',
     authRequired: isAuthRequired(env),
   };
@@ -162,6 +165,45 @@ export function createSettingsRoutes(
       return c.json({ ok: false, error: res.error }, 400);
     }
     return c.json({ ok: true, reply: res.reply });
+  });
+
+  app.post('/agent-webhook/test', async (c) => {
+    let body: Partial<ExternalAgentConfig> = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text) as Partial<ExternalAgentConfig>;
+      }
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400);
+    }
+
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+    }
+
+    const storedExt = readExternalAgentConfig(db);
+    const merged = mergeExternalAgentConfig(body, storedExt);
+    const effectivePublicUrl =
+      merged.publicUrl || resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env));
+    const timeCtx = getTimeContext();
+
+    const res = await testExternalAgentWebhook(
+      {
+        webhookUrl: merged.webhookUrl,
+        webhookSecret: merged.webhookSecret,
+        publicUrl: effectivePublicUrl,
+      },
+      {
+        nowIso: timeCtx.iso,
+        fetchFn: opts.fetchFn,
+      },
+    );
+
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error, status: res.status, latencyMs: res.latencyMs }, 400);
+    }
+    return c.json({ ok: true, status: res.status, latencyMs: res.latencyMs });
   });
 
   app.post('/token/rotate', (c) => {

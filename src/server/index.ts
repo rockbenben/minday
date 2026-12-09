@@ -94,7 +94,7 @@ function main(): void {
 
   const app = createApp({ db, queue, cron, events, env: process.env, tz });
   const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
-    const lanUrls = detectLanUrls(info.port);
+    const lanUrls = detectLanUrls(info.port, { inDocker: process.env.IN_DOCKER === '1' });
     console.log(
       `[server] listening on http://${hostname}:${info.port} (db=${dbPath}, tz=${tz}, mode=${readAiMode(db)})`,
     );
@@ -109,8 +109,12 @@ function main(): void {
     shuttingDown = true;
     console.log(`[server] received ${signal}, shutting down gracefully...`);
     cron.stopAll();
+    events.closeAll();
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
+      if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
     });
     await queue.drain();
     db.close();
