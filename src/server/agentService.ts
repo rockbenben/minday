@@ -272,6 +272,7 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
     },
     ai_mode: readAiMode(db),
     daily_brief: getSetting(db, 'daily_brief') ?? '',
+    daily_brief_at: getSetting(db, 'daily_brief_at') || null,
     pending_total: pendingTotal,
     has_more_pending: pendingTotal > pendingLogs.length,
     pending_logs: pendingLogs,

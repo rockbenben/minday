@@ -196,6 +196,43 @@ export function wakeExpiredSnoozedTasks(db: DatabaseSync, today: string, nowIso:
   return Number(info.changes ?? 0);
 }
 
+export const MAX_ACTIVE_MEMORIES = 15;
+
+export function parsePositiveIntId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+export type SetMemoryActiveResult =
+  | { ok: true }
+  | { ok: false; reason: 'not_found' | 'limit_reached'; maxActive?: number };
+
+export function setMemoryActive(
+  db: DatabaseSync,
+  id: number,
+  active: 0 | 1,
+): SetMemoryActiveResult {
+  return inTransaction(db, () => {
+    const row = db
+      .prepare('SELECT id, active FROM memory_notes WHERE id = ?')
+      .get(id) as { id: number; active: number } | undefined;
+    if (!row) {
+      return { ok: false, reason: 'not_found' };
+    }
+    if (active === 1 && Number(row.active) === 0) {
+      const cntRow = db
+        .prepare('SELECT COUNT(*) AS cnt FROM memory_notes WHERE active = 1')
+        .get() as { cnt: number } | undefined;
+      if (Number(cntRow?.cnt ?? 0) >= MAX_ACTIVE_MEMORIES) {
+        return { ok: false, reason: 'limit_reached', maxActive: MAX_ACTIVE_MEMORIES };
+      }
+    }
+    db.prepare('UPDATE memory_notes SET active = ? WHERE id = ?').run(active, id);
+    return { ok: true };
+  });
+}
+
 export const DEFAULT_PUSH_CONFIG: PushConfig = {
   barkUrl: '',
   webhookUrl: '',

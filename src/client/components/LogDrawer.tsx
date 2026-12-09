@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Drawer, Empty, Input, Tabs, Tag, message } from 'antd';
 import { InboxOutlined, RollbackOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
@@ -37,6 +37,7 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
   const [memoriesLoading, setMemoriesLoading] = useState(false);
   const [memoryBusyId, setMemoryBusyId] = useState<number | null>(null);
   const [tab, setTab] = useState('logs');
+  const memoriesSeqRef = useRef(0);
   const [msgApi, contextHolder] = message.useMessage();
 
   const load = async (q: string, append = false) => {
@@ -54,14 +55,21 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
   };
 
   const loadMemories = async () => {
+    const seq = ++memoriesSeqRef.current;
     setMemoriesLoading(true);
     try {
       const res = await api.getMemories(true);
-      setMemories(res.memories);
+      if (seq === memoriesSeqRef.current) {
+        setMemories(res.memories);
+      }
     } catch (err) {
-      msgApi.error((err as Error).message);
+      if (seq === memoriesSeqRef.current) {
+        msgApi.error((err as Error).message);
+      }
     } finally {
-      setMemoriesLoading(false);
+      if (seq === memoriesSeqRef.current) {
+        setMemoriesLoading(false);
+      }
     }
   };
 
@@ -195,6 +203,7 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
                   type="text"
                   icon={memory.active ? <InboxOutlined /> : <RollbackOutlined />}
                   loading={memoryBusyId === memory.id}
+                  disabled={memoryBusyId !== null && memoryBusyId !== memory.id}
                   onClick={() => void toggleMemory(memory)}
                   className="text-zinc-400 hover:text-zinc-100"
                 >

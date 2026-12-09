@@ -28,6 +28,7 @@ import {
 import type { AiJobQueue } from '../ai/queue.js';
 import { readAiMode } from '../ai/settings.js';
 import type { CronManager } from '../cron.js';
+import { MAX_ACTIVE_MEMORIES, setMemoryActive } from '../db.js';
 import type { EventHub } from '../events.js';
 import { resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
 import { getTimeContext } from '../time.js';
@@ -542,15 +543,20 @@ export function createMcpRoutes(
 
       case 'minday_manage_memory': {
         const memoryId = Number(args.memory_id);
-        if (!Number.isInteger(memoryId)) return toolErr('memory_id 必须是整数');
+        if (!Number.isInteger(memoryId) || memoryId <= 0) {
+          return toolErr('memory_id 必须是正整数');
+        }
         if (args.action !== 'archive' && args.action !== 'restore') {
           return toolErr('action 必须是 archive 或 restore');
         }
-        const nextActive = args.action === 'restore' ? 1 : 0;
-        const info = db
-          .prepare('UPDATE memory_notes SET active = ? WHERE id = ?')
-          .run(nextActive, memoryId);
-        if (Number(info.changes ?? 0) === 0) return toolErr(`记忆 #${memoryId} 不存在`);
+        const nextActive: 0 | 1 = args.action === 'restore' ? 1 : 0;
+        const result = setMemoryActive(db, memoryId, nextActive);
+        if (!result.ok) {
+          if (result.reason === 'limit_reached') {
+            return toolErr(`已有 ${MAX_ACTIVE_MEMORIES} 条生效记忆，请先归档一条后再恢复`);
+          }
+          return toolErr(`记忆 #${memoryId} 不存在`);
+        }
         opts.events?.emit('dashboard');
         return toolOk({ ok: true, memory_id: memoryId, active: nextActive });
       }

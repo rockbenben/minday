@@ -41,6 +41,8 @@ export function FocusSection({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   // 摘要可能来自昨天（定时回顾没跑/失败时），标出日期，避免被误读成"今天的安排"。
   const briefDate = dailyBriefAt ? dailyBriefAt.slice(0, 10) : '';
+  const briefLabel =
+    briefDate && briefDate !== today ? `${briefDate.slice(5)} 摘要：${dailyBrief}` : dailyBrief;
 
   const run = async (task: TaskItem, action: TaskAction) => {
     const key = `${task.id}:${action}`;
@@ -61,8 +63,8 @@ export function FocusSection({
           今日焦点
         </h2>
         {dailyBrief && (
-          <span className="text-xs text-zinc-400 truncate max-w-[75%]" title={dailyBrief}>
-            {briefDate && briefDate !== today ? `${briefDate.slice(5)} 摘要：${dailyBrief}` : dailyBrief}
+          <span className="text-xs text-zinc-400 truncate max-w-[75%]" title={briefLabel}>
+            {briefLabel}
           </span>
         )}
       </div>

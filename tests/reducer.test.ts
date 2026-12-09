@@ -133,6 +133,22 @@ describe('Patch Ops reducer', () => {
     expect(snoozed.snooze_until).toBe('2026-12-15');
     expect(snoozed.is_focus).toBe(0);
 
+    // Clearing daily_brief resets daily_brief_at in settings
+    const id6 = Number(insertLog.run('今天先清空摘要').lastInsertRowid);
+    const res3 = await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [{ op: 'noop', source_log_id: id6, reason: '清空摘要' }],
+          daily_brief: '',
+        }),
+    });
+    expect(res3.processed).toBe(1);
+    const clearedBriefAt = db
+      .prepare("SELECT value FROM settings WHERE key = 'daily_brief_at'")
+      .get() as { value: string };
+    expect(clearedBriefAt.value).toBe('');
+
     db.close();
   });
 });

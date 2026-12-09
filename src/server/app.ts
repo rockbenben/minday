@@ -79,6 +79,10 @@ function serveStaticFile(
 
   let target = fullPath;
   if (!existsSync(target) || statSync(target).isDirectory()) {
+    const reqExt = extname(safePath).toLowerCase();
+    const isAssetRequest =
+      safePath.toLowerCase().startsWith('assets/') || (reqExt !== '' && reqExt !== '.html');
+    if (isAssetRequest) return null;
     target = resolve(rootDir, 'index.html');
     if (!existsSync(target)) return null;
   }

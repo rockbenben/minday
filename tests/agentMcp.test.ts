@@ -373,6 +373,39 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     ).json()) as { memories: Array<{ id: number }> };
     expect(activeAfterRest.memories).toHaveLength(1);
 
+    // Verify malformed ID and 15-active-memory cap parity on /api/agent/memories and /api/agent/context daily_brief_at
+    const badAgentMem = await ctx.app.request(
+      'http://192.168.1.50:3000/api/agent/memories/12abc/restore',
+      { method: 'POST', headers: bearer },
+    );
+    expect(badAgentMem.status).toBe(400);
+
+    const ctxJson = (await (
+      await ctx.app.request('http://192.168.1.50:3000/api/agent/context', { headers: bearer })
+    ).json()) as { daily_brief: string; daily_brief_at: string | null };
+    expect(ctxJson.daily_brief).toBe('先完成 NAS 备份演练');
+    expect(ctxJson.daily_brief_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    const archivedAgentId = Number(
+      ctx.db
+        .prepare(
+          `INSERT INTO memory_notes (content, active, created_at) VALUES ('旧背景', 0, '2026-12-01T10:00:00+08:00')`,
+        )
+        .run().lastInsertRowid,
+    );
+    for (let i = 2; i <= 15; i++) {
+      ctx.db
+        .prepare(
+          `INSERT INTO memory_notes (content, active, created_at) VALUES (?, 1, '2026-12-09T10:00:00+08:00')`,
+        )
+        .run(`背景 ${i}`);
+    }
+    const cappedAgentRestore = await ctx.app.request(
+      `http://192.168.1.50:3000/api/agent/memories/${archivedAgentId}/restore`,
+      { method: 'POST', headers: bearer },
+    );
+    expect(cappedAgentRestore.status).toBe(409);
+
     // Explicit completeAgentJob helper smoke check
     const j3 = enqueueAgentJob(ctx.db, {
       jobType: 'summary',
@@ -652,6 +685,24 @@ describe('External agent hosting parity, MCP, and webhook', () => {
       ((await archMemRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text,
     ) as { active: number };
     expect(archMemData.active).toBe(0);
+
+    // MCP manage_memory also enforces the 15-active-memory cap on restore
+    for (let i = 1; i <= 15; i++) {
+      ctx.db
+        .prepare(
+          `INSERT INTO memory_notes (content, active, created_at) VALUES (?, 1, '2026-12-09T10:00:00+08:00')`,
+        )
+        .run(`MCP 记忆 ${i}`);
+    }
+    const cappedMcpRestore = await mcpCall(15, 'minday_manage_memory', {
+      memory_id: listMemData.memories[0]!.id,
+      action: 'restore',
+    });
+    const cappedMcpBody = (await cappedMcpRestore.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(cappedMcpBody.result.isError).toBe(true);
+    expect(cappedMcpBody.result.content[0]?.text).toContain('15');
 
     await mcpCall(13, 'minday_publish_review', {
       review_type: 'summary',

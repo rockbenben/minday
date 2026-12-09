@@ -8,6 +8,7 @@ import {
   type ReducerResponse,
 } from '../../shared/types.js';
 import {
+  MAX_ACTIVE_MEMORIES,
   allocateTaskId,
   inTransaction,
   setSetting,
@@ -133,9 +134,9 @@ export async function runReducerBatch(
        FROM memory_notes
        WHERE active = 1
        ORDER BY id DESC
-       LIMIT 15`,
+       LIMIT ?`,
     )
-    .all() as unknown as MemoryRow[];
+    .all(MAX_ACTIVE_MEMORIES) as unknown as MemoryRow[];
 
   const anchors = buildLogTimeAnchors(pendingLogs, timeCtx.tz);
   const anchorById = new Map(anchors.map((a) => [a.id, a]));
@@ -357,7 +358,7 @@ export function applyReducerResult(
           `INSERT INTO memory_notes (content, source_log_id, active, created_at)
            VALUES (?, ?, 1, ?)`,
         ).run(op.content, sourceLogId, nowIso);
-        // 滑动窗口保留最近 15 条有效记忆
+        // 滑动窗口保留最近 MAX_ACTIVE_MEMORIES 条有效记忆
         db.prepare(
           `UPDATE memory_notes
            SET active = 0
@@ -365,9 +366,9 @@ export function applyReducerResult(
              SELECT id FROM memory_notes
              WHERE active = 1
              ORDER BY id DESC
-             LIMIT -1 OFFSET 15
+             LIMIT -1 OFFSET ?
            )`,
-        ).run();
+        ).run(MAX_ACTIVE_MEMORIES);
         addSummary(sourceLogId, '沉淀记忆');
         appliedOps++;
         continue;

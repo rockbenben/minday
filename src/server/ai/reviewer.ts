@@ -7,6 +7,7 @@ import {
   type ReviewerResponse,
 } from '../../shared/types.js';
 import {
+  MAX_ACTIVE_MEMORIES,
   inTransaction,
   setSetting,
   wakeExpiredSnoozedTasks,
@@ -79,9 +80,9 @@ export async function runReview(
 
   const memories = db
     .prepare(
-      `SELECT id, content FROM memory_notes WHERE active = 1 ORDER BY id DESC LIMIT 15`,
+      `SELECT id, content FROM memory_notes WHERE active = 1 ORDER BY id DESC LIMIT ?`,
     )
-    .all() as Array<{ id: number; content: string }>;
+    .all(MAX_ACTIVE_MEMORIES) as Array<{ id: number; content: string }>;
 
   let userPrompt = `${timeCtx.promptLine}\n`;
 

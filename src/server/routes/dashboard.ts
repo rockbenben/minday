@@ -35,7 +35,7 @@ export function buildDashboardData(
   wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
 
   const dailyBrief = getSetting(db, 'daily_brief') ?? '';
-  const dailyBriefAt = getSetting(db, 'daily_brief_at');
+  const dailyBriefAt = getSetting(db, 'daily_brief_at') || null;
 
   const unreadReviewRow = db
     .prepare(

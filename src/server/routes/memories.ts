@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
+import { MAX_ACTIVE_MEMORIES, parsePositiveIntId, setMemoryActive } from '../db.js';
 import type { EventHub } from '../events.js';
 
 interface MemoryRow {
@@ -31,25 +32,31 @@ export function createMemoryRoutes(db: DatabaseSync, events?: EventHub): Hono {
     return c.json({ memories: rows.map((row) => ({ ...row })) });
   });
 
-  const setActive = (id: number, active: number) => {
-    const info = db.prepare('UPDATE memory_notes SET active = ? WHERE id = ?').run(active, id);
-    if (Number(info.changes ?? 0) === 0) return false;
+  const handleToggle = (rawId: string, active: 0 | 1) => {
+    const id = parsePositiveIntId(rawId);
+    if (id === null) return { status: 400 as const, body: { error: '无效的记忆 ID' } };
+    const result = setMemoryActive(db, id, active);
+    if (!result.ok) {
+      if (result.reason === 'limit_reached') {
+        return {
+          status: 409 as const,
+          body: { error: `已有 ${MAX_ACTIVE_MEMORIES} 条生效记忆，请先归档一条后再恢复` },
+        };
+      }
+      return { status: 404 as const, body: { error: '记忆不存在' } };
+    }
     events?.emit('dashboard');
-    return true;
+    return { status: 200 as const, body: { ok: true } };
   };
 
   app.post('/:id/archive', (c) => {
-    const id = Number.parseInt(c.req.param('id'), 10);
-    if (!Number.isFinite(id)) return c.json({ error: '无效的记忆 ID' }, 400);
-    if (!setActive(id, 0)) return c.json({ error: '记忆不存在' }, 404);
-    return c.json({ ok: true });
+    const res = handleToggle(c.req.param('id'), 0);
+    return c.json(res.body, res.status);
   });
 
   app.post('/:id/restore', (c) => {
-    const id = Number.parseInt(c.req.param('id'), 10);
-    if (!Number.isFinite(id)) return c.json({ error: '无效的记忆 ID' }, 400);
-    if (!setActive(id, 1)) return c.json({ error: '记忆不存在' }, 404);
-    return c.json({ ok: true });
+    const res = handleToggle(c.req.param('id'), 1);
+    return c.json(res.body, res.status);
   });
 
   return app;

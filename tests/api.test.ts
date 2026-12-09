@@ -1,6 +1,10 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/server/app.js';
 import { AiJobQueue } from '../src/server/ai/queue.js';
+import { persistReviewResult } from '../src/server/ai/reviewer.js';
 import { saveAiConfig } from '../src/server/ai/settings.js';
 import { CronManager } from '../src/server/cron.js';
 import { ensureBootstrapSettings, getSetting, openDb } from '../src/server/db.js';
@@ -237,10 +241,155 @@ describe('REST API integration', () => {
     );
     expect(restoreRes.status).toBe(200);
 
+    // Malformed / non-positive / missing memory IDs
+    for (const badId of ['12abc', '0', '-1']) {
+      const badRes = await app.request(
+        `http://127.0.0.1:3000/api/memories/${badId}/archive`,
+        { method: 'POST', headers: { cookie } },
+      );
+      expect(badRes.status).toBe(400);
+    }
+    const missingRes = await app.request(
+      'http://127.0.0.1:3000/api/memories/99999/restore',
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(missingRes.status).toBe(404);
+
+    // Enforce MAX_ACTIVE_MEMORIES=15 on restore while allowing idempotent restore of active items
+    const archivedInsert = db
+      .prepare(
+        `INSERT INTO memory_notes (content, source_log_id, active, created_at)
+         VALUES ('更早的归档记忆', NULL, 0, '2026-12-07T09:00:00+08:00')`,
+      )
+      .run();
+    const archivedId = Number(archivedInsert.lastInsertRowid);
+    const activeInsert = db.prepare(
+      `INSERT INTO memory_notes (content, source_log_id, active, created_at)
+       VALUES (?, NULL, 1, '2026-12-08T10:00:00+08:00')`,
+    );
+    for (let i = 2; i <= 15; i++) {
+      activeInsert.run(`记忆 ${i}`);
+    }
+
+    const activeRestoreRes = await app.request(
+      `http://127.0.0.1:3000/api/memories/${memoryId}/restore`,
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(activeRestoreRes.status).toBe(200);
+
+    const limitRes = await app.request(
+      `http://127.0.0.1:3000/api/memories/${archivedId}/restore`,
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(limitRes.status).toBe(409);
+    const activeCountAfterLimit = db
+      .prepare('SELECT COUNT(*) AS cnt FROM memory_notes WHERE active = 1')
+      .get() as { cnt: number };
+    expect(activeCountAfterLimit.cnt).toBe(15);
+
+    // Archiving one active memory frees a slot to restore the archived one
+    const archiveSlotRes = await app.request(
+      `http://127.0.0.1:3000/api/memories/${memoryId}/archive`,
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(archiveSlotRes.status).toBe(200);
+    const restoreAfterFreeRes = await app.request(
+      `http://127.0.0.1:3000/api/memories/${archivedId}/restore`,
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(restoreAfterFreeRes.status).toBe(200);
+
     // 网页端操作不应刷新"外部 Agent 最近活跃"时间。
     expect(getSetting(db, 'last_agent_seen_at')).toBeNull();
 
     db.close();
+  });
+
+  it('normalizes cleared daily_brief_at to null on dashboard and populates it on review', async () => {
+    const { db, app } = createTestContext();
+    const apiToken = getSetting(db, 'api_token')!;
+    const bearer = { authorization: `Bearer ${apiToken}` };
+
+    const timeCtx = getTimeContext('Asia/Shanghai');
+    await persistReviewResult(
+      db,
+      'morning',
+      {
+        silent: false,
+        message: '早安回顾内容',
+        daily_brief: '今日先处理核心评审项',
+      },
+      timeCtx,
+      { notify: false },
+    );
+
+    const afterReview = (await (
+      await app.request('http://127.0.0.1:3000/api/dashboard', { headers: bearer })
+    ).json()) as { daily_brief: string; daily_brief_at: string | null };
+    expect(afterReview.daily_brief).toBe('今日先处理核心评审项');
+    expect(afterReview.daily_brief_at).toBe(timeCtx.iso);
+
+    // Clearing daily_brief via patch writes '' in settings; dashboard must expose null, not ''
+    const clearRes = await app.request('http://127.0.0.1:3000/api/agent/patch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...bearer },
+      body: JSON.stringify({
+        ops: [],
+        daily_brief: '',
+      }),
+    });
+    expect(clearRes.status).toBe(200);
+
+    const afterClear = (await (
+      await app.request('http://127.0.0.1:3000/api/dashboard', { headers: bearer })
+    ).json()) as { daily_brief: string; daily_brief_at: string | null };
+    expect(afterClear.daily_brief).toBe('');
+    expect(afterClear.daily_brief_at).toBeNull();
+
+    db.close();
+  });
+
+  it('returns 404 for missing static assets instead of SPA index.html fallback', async () => {
+    const staticDir = mkdtempSync(join(tmpdir(), 'minday-static-'));
+    try {
+      mkdirSync(join(staticDir, 'assets'), { recursive: true });
+      writeFileSync(join(staticDir, 'index.html'), '<!doctype html><html><body>minday</body></html>');
+      writeFileSync(join(staticDir, 'assets', 'app.js'), 'console.log("ok");');
+
+      const db = openDb(':memory:');
+      ensureBootstrapSettings(db, { APP_PASSWORD: 'secret-password' });
+      const queue = new AiJobQueue({ debounceMs: 50, maxWaitMs: 100 });
+      const cron = new CronManager(db, queue, 'Asia/Shanghai');
+      const app = createApp({
+        db,
+        queue,
+        cron,
+        env: { NODE_ENV: 'production', APP_PASSWORD: 'secret-password' },
+        staticDir,
+      });
+
+      const rootRes = await app.request('http://127.0.0.1:3000/');
+      expect(rootRes.status).toBe(200);
+      expect(rootRes.headers.get('content-type')).toContain('text/html');
+
+      const spaRes = await app.request('http://127.0.0.1:3000/any-spa-path');
+      expect(spaRes.status).toBe(200);
+      expect(spaRes.headers.get('content-type')).toContain('text/html');
+
+      const existingJs = await app.request('http://127.0.0.1:3000/assets/app.js');
+      expect(existingJs.status).toBe(200);
+      expect(existingJs.headers.get('content-type')).toContain('application/javascript');
+
+      const missingJs = await app.request('http://127.0.0.1:3000/assets/missing.js');
+      expect(missingJs.status).toBe(404);
+
+      const missingPng = await app.request('http://127.0.0.1:3000/missing.png');
+      expect(missingPng.status).toBe(404);
+
+      db.close();
+    } finally {
+      rmSync(staticDir, { recursive: true, force: true });
+    }
   });
 
   it('supports external agent guide/context/patch/review, log date filtering, and external mode boundaries', async () => {

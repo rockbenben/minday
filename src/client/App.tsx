@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ConfigProvider, message, theme } from 'antd';
 import { RollbackOutlined } from '@ant-design/icons';
-import { api, setUnauthorizedHandler } from './api.js';
+import { api, ApiError, setUnauthorizedHandler } from './api.js';
+import { BrandMark } from './components/BrandMark.js';
 import { CaptureBox } from './components/CaptureBox.js';
 import { FocusSection } from './components/FocusSection.js';
 import { LogDrawer } from './components/LogDrawer.js';
@@ -22,7 +23,7 @@ const ACTION_LABEL: Record<TaskAction, string> = {
 };
 
 function Workbench() {
-  const [authState, setAuthState] = useState<'checking' | 'login' | 'ready'>('checking');
+  const [authState, setAuthState] = useState<'checking' | 'login' | 'offline' | 'ready'>('checking');
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -44,11 +45,8 @@ function Workbench() {
     }
   }, [msgApi]);
 
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setAuthState('login');
-      setDashboard(null);
-    });
+  const checkAuth = useCallback(() => {
+    setAuthState('checking');
     void api
       .getMe()
       .then((me) => {
@@ -59,8 +57,25 @@ function Workbench() {
           setAuthState('login');
         }
       })
-      .catch(() => setAuthState('login'));
+      .catch((err) => {
+        setAuthState(err instanceof ApiError ? 'login' : 'offline');
+      });
   }, [fetchDashboard]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthState('login');
+      setDashboard(null);
+    });
+    checkAuth();
+  }, [checkAuth]);
+
+  useEffect(() => {
+    if (authState !== 'offline') return;
+    const onOnline = () => checkAuth();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [authState, checkAuth]);
 
   // 仅当内置 API 模式下队列有待整理或正在处理时开启 2s 按需短轮询
   useEffect(() => {
@@ -171,6 +186,30 @@ function Workbench() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#09090b] text-xs text-zinc-500">
         正在加载...
+      </div>
+    );
+  }
+
+  if (authState === 'offline') {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-4 bg-[#09090b]">
+        <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-[#141417] p-6 shadow-2xl space-y-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <BrandMark size={18} />
+              <span className="text-base font-semibold tracking-[-0.018em] text-zinc-100">
+                minday
+              </span>
+            </div>
+            <div className="mt-2 text-sm text-zinc-200">无法连接到 minday 服务，当前处于离线状态</div>
+            <div className="mt-1 text-xs text-zinc-400">
+              请确认网络或服务端容器已就绪后重试。
+            </div>
+          </div>
+          <Button type="primary" block size="large" onClick={checkAuth}>
+            重试连接
+          </Button>
+        </div>
       </div>
     );
   }
