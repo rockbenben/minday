@@ -21,7 +21,7 @@ import {
   type ChatMessage,
 } from './protocols.js';
 import type { LlmCaller } from './reducer.js';
-import { configProblem, getActiveAiEndpoint, readPushConfig } from './settings.js';
+import { configProblem, getActiveAiEndpoint, readAiMode, readPushConfig } from './settings.js';
 
 export interface ReviewRunOptions extends CallLlmOptions {
   tz?: string;
@@ -44,6 +44,9 @@ export async function runReview(
   type: ReviewType,
   opts: ReviewRunOptions = {},
 ): Promise<ReviewRunResult> {
+  if (readAiMode(db) === 'external') {
+    return { skipped: true, dryRun: Boolean(opts.dryRun), silent: true, review: null };
+  }
   const endpoint = getActiveAiEndpoint(db);
   const bad = configProblem(endpoint);
   if (bad) {

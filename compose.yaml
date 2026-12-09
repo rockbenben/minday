@@ -6,14 +6,25 @@ services:
     build: .
     init: true
     restart: unless-stopped
+    # NAS 部署建议：将 PUID/PGID 设为宿主数据目录属主 UID/GID（可通过 `id` 查看），
+    # 并确保 DATA_DIR 挂载自 NAS 本地磁盘（勿放在 NFS/SMB 远程挂载卷上，避免 SQLite WAL 锁冲突）。
+    user: "${PUID:-1000}:${PGID:-1000}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "${BIND_IP:-0.0.0.0}:${PORT:-3000}:3000"
     environment:
       TZ: "${TZ:-Asia/Shanghai}"
+      HOST: "${HOST:-0.0.0.0}"
       APP_PASSWORD: "${APP_PASSWORD:?APP_PASSWORD must be set in .env or environment}"
       COOKIE_SECRET: "${COOKIE_SECRET:-}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      AI_MODE: "${AI_MODE:-}"
+      API_TOKEN: "${API_TOKEN:-}"
+      AGENT_WEBHOOK_URL: "${AGENT_WEBHOOK_URL:-}"
+      AGENT_WEBHOOK_SECRET: "${AGENT_WEBHOOK_SECRET:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
       AI_PROVIDER: "${AI_PROVIDER:-}"
       AI_BASE_URL: "${AI_BASE_URL:-}"
       AI_API_KEY: "${AI_API_KEY:-}"

@@ -1,11 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Cron, CronPattern } from 'croner';
 import type { ReviewType } from '../shared/types.js';
-import { getSetting } from './db.js';
+import { dispatchExternalAgentWebhook, enqueueAgentJob } from './agentJobs.js';
 import type { AiJobQueue } from './ai/queue.js';
 import { runReview } from './ai/reviewer.js';
 import { readAiMode } from './ai/settings.js';
-import { resolveTimeZone } from './time.js';
+import { getSetting } from './db.js';
+import type { EventHub } from './events.js';
+import { resolvePublicBaseUrl } from './network.js';
+import { getTimeContext, resolveTimeZone } from './time.js';
 
 export function validateCronExpr(expr: string): string | null {
   const trimmed = expr.trim();
@@ -23,19 +26,26 @@ export class CronManager {
   private readonly db: DatabaseSync;
   private readonly queue: AiJobQueue;
   private readonly tz: string;
+  private readonly events?: EventHub;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly fetchFn?: typeof fetch;
 
-  constructor(db: DatabaseSync, queue: AiJobQueue, tz?: string) {
+  constructor(
+    db: DatabaseSync,
+    queue: AiJobQueue,
+    tz?: string,
+    opts: { events?: EventHub; env?: NodeJS.ProcessEnv; fetchFn?: typeof fetch } = {},
+  ) {
     this.db = db;
     this.queue = queue;
     this.tz = resolveTimeZone(tz);
+    this.events = opts.events;
+    this.env = opts.env ?? process.env;
+    this.fetchFn = opts.fetchFn;
   }
 
   reload(): void {
     this.stopAll();
-
-    if (readAiMode(this.db) === 'external') {
-      return;
-    }
 
     const entries: Array<{ type: ReviewType; expr: string }> = [
       { type: 'morning', expr: getSetting(this.db, 'cron_morning') ?? '0 9 * * *' },
@@ -53,13 +63,50 @@ export class CronManager {
         entry.expr.trim(),
         { timezone: this.tz, protect: true },
         () => {
+          if (readAiMode(this.db) === 'external') {
+            void this.triggerExternalJob(entry.type).catch((e) => {
+              console.error(`[cron] external job ${entry.type} failed:`, e);
+            });
+            return;
+          }
           void this.queue.enqueue(`review-${entry.type}`, async () => {
-            await runReview(this.db, entry.type, { tz: this.tz });
+            await runReview(this.db, entry.type, {
+              tz: this.tz,
+              fetchFn: this.fetchFn,
+            });
+            this.events?.emit('reviews');
+            this.events?.emit('dashboard');
           });
         },
       );
       this.jobs.push(job);
     }
+  }
+
+  async triggerExternalJob(type: ReviewType): Promise<void> {
+    const timeCtx = getTimeContext(this.tz);
+    const { job } = enqueueAgentJob(this.db, {
+      jobType: type,
+      triggerSource: 'cron',
+      nowIso: timeCtx.iso,
+      dedupePending: true,
+    });
+    const pendingRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`)
+      .get() as { cnt: number } | undefined;
+    this.events?.emit('jobs', { jobId: job.id, jobType: type });
+    this.events?.emit('dashboard');
+    await dispatchExternalAgentWebhook(
+      this.db,
+      {
+        event: `cron.${type}`,
+        job,
+        pendingLogsCount: Number(pendingRow?.cnt ?? 0),
+        publicUrl: resolvePublicBaseUrl(this.db, this.env),
+        nowIso: timeCtx.iso,
+      },
+      { fetchFn: this.fetchFn },
+    );
   }
 
   stopAll(): void {

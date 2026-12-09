@@ -29,7 +29,7 @@ export function createAuthRoutes(
       return c.json({ ok: true, authRequired: false });
     }
 
-    const ip = getClientIp(c);
+    const ip = getClientIp(c, env);
     const check = limiter.check(ip);
     if (!check.allowed) {
       c.header('Retry-After', String(check.retryAfterSec));
@@ -55,7 +55,7 @@ export function createAuthRoutes(
 
     limiter.reset(ip);
     const secret = getCookieSecret(db, env);
-    issueSessionCookie(c, secret);
+    issueSessionCookie(c, secret, env);
     return c.json({ ok: true });
   });
 

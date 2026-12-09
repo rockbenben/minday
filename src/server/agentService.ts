@@ -1,0 +1,677 @@
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  type AgentPatchPayload,
+  type AgentReviewPayload,
+  type AgentSafeSettingsUpdate,
+  type LogSource,
+  type RawLogItem,
+  type ReviewItem,
+  type TaskAction,
+  type TaskItem,
+  type TaskStatus,
+} from '../shared/types.js';
+import {
+  completeAgentJob,
+  completeOpenJobsByType,
+  listOpenAgentJobs,
+  readAgentSeen,
+  touchAgentSeen,
+} from './agentJobs.js';
+import { REDUCER_SYSTEM_PROMPT, getReviewerSystemPrompt } from './ai/prompts.js';
+import type { AiJobQueue } from './ai/queue.js';
+import { applyReducerResult, type ApplyReducerOutcome } from './ai/reducer.js';
+import { persistReviewResult } from './ai/reviewer.js';
+import {
+  isAiConfigured,
+  readAiMode,
+  readExternalAgentConfig,
+  readPushConfig,
+  saveAiMode,
+  saveExternalAgentConfig,
+} from './ai/settings.js';
+import { validateCronExpr, type CronManager } from './cron.js';
+import { getSetting, inTransaction, setSetting, wakeExpiredSnoozedTasks } from './db.js';
+import type { EventHub } from './events.js';
+import { resolvePublicBaseUrl } from './network.js';
+import { addDaysToDateStr, buildLogTimeAnchors, getTimeContext } from './time.js';
+
+export function buildAgentGuideMarkdown(baseUrl: string): string {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  return `# minday · 外部 Agent 全功能托管接入指南
+
+服务地址：\`${cleanBase}\`
+鉴权请求头：\`Authorization: Bearer <api_token>\`
+
+> 本系统支持外部订阅 Agent（Claude Code / Codex / Antigravity / OpenClaw 等）通过 **REST API** 或 **Streamable HTTP MCP（\`${cleanBase}/api/mcp\`）** 完整接管整理、回顾、任务操作、记忆与调度。
+
+---
+
+## 1. 核心协议与接入方式
+
+### 方式 A：Streamable HTTP MCP（推荐，即插即用）
+- Endpoint：\`POST ${cleanBase}/api/mcp\`
+- Header：\`Authorization: Bearer <api_token>\`
+- 暴露工具：\`minday_get_guide\`、\`minday_get_jobs\`、\`minday_claim_job\`、\`minday_complete_job\`、\`minday_get_context\`、\`minday_add_log\`、\`minday_search_logs\`、\`minday_apply_patch\`、\`minday_publish_review\`、\`minday_task_action\`、\`minday_mark_review_read\`、\`minday_get_settings\`、\`minday_update_settings\`。
+
+### 方式 B：REST API
+1. \`GET /api/agent/jobs\`：检查是否有待处理作业（\`pending_logs_count\` 与 \`jobs\` 队列，无活可直接退出省额度）。
+2. \`POST /api/agent/jobs/:id/claim\`：可选抢占租约（防止多个 Agent 并发重复整理）。
+3. \`GET /api/agent/context\`：读取完整上下文（支持 \`from=YYYY-MM-DD\`、\`to=YYYY-MM-DD\`、\`include_archived=1\`、\`log_limit=50..200\`）。
+4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
+5. \`POST /api/agent/review\`：向 Web 页面顶部简报卡写入回顾（\`review_type\`: \`morning | evening | salvage | summary\`）。
+6. \`POST /api/logs\` & \`GET /api/logs\`：写入新记录或分页检索不可变原始记录流（支持 \`from\`, \`to\`, \`status\`, \`q\`, \`limit\`, \`offset\`）。
+7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore\`）。
+8. \`GET /api/agent/memories\` / \`POST /api/agent/memories/:id/archive|restore\`：管理个人背景记忆。
+9. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`）。
+10. \`GET /api/agent/skill\`：导出即用 \`SKILL.md\`。
+
+---
+
+## 2. 整理与简报核心准则（与内置 AI 严格一致）
+
+${REDUCER_SYSTEM_PROMPT}
+
+---
+
+## 3. 主动回顾模式规范
+
+### morning
+${getReviewerSystemPrompt('morning')}
+
+### evening
+${getReviewerSystemPrompt('evening')}
+
+### salvage
+${getReviewerSystemPrompt('salvage')}
+
+### summary
+${getReviewerSystemPrompt('summary')}
+`;
+}
+
+export function buildAgentSkillMarkdown(baseUrl: string): string {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  return `---
+name: minday-assistant
+description: Connect to minday personal assistant at ${cleanBase} to process pending capture logs, manage tasks and memories, publish morning/evening/salvage/summary reviews, and handle scheduled agent jobs.
+---
+
+# minday External Agent Skill
+
+Target server: \`${cleanBase}\`
+Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`
+
+## Connection Options
+
+1. **MCP (Preferred)**: Configure Streamable HTTP MCP endpoint \`${cleanBase}/api/mcp\` with header \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`.
+2. **REST API**: Call \`GET ${cleanBase}/api/agent/guide\` for full JSON schemas and prompt rules.
+
+## Standard Heartbeat / Poll Routine
+
+1. Call \`minday_get_jobs\` (or \`GET /api/agent/jobs\`).
+   - If \`pending_logs_count === 0\` and \`jobs.length === 0\`, stop immediately (zero LLM work needed).
+2. If jobs exist, claim the target job with \`minday_claim_job\` (or \`POST /api/agent/jobs/:id/claim\`).
+3. Call \`minday_get_context\` (or \`GET /api/agent/context\`) to inspect \`pending_logs\`, \`open_tasks\`, \`zombie_candidates\`, \`memories\`, and \`recent_reviews\`.
+4. Follow the anti-anxiety rules:
+   - Never fabricate todos out of casual vents or reflections — use \`noop\` or \`add_memory\`.
+   - Deduplicate against \`open_tasks\` using \`update\` instead of \`create\`.
+   - Resolve relative dates ("明天", "下周三") using each log's own \`local_date\` / \`tomorrow\`.
+   - For reviews (\`morning\` / \`evening\` / \`salvage\` / \`summary\`), set \`silent: true\` and \`message: ""\` if nothing needs user attention.
+5. Submit \`minday_apply_patch\` / \`minday_publish_review\` (passing \`job_id\` when working on a queued job).
+`;
+}
+
+export interface AgentContextOpts {
+  tz?: string;
+  from?: string;
+  to?: string;
+  logLimit?: number;
+  includeArchived?: boolean;
+}
+
+export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {}) {
+  const timeCtx = getTimeContext(opts.tz);
+  wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
+
+  const logLimit = Math.min(Math.max(opts.logLimit ?? 50, 1), 200);
+  const includeArchived = Boolean(opts.includeArchived);
+
+  const pendingTotalRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+    )
+    .get() as { cnt: number } | undefined;
+  const pendingTotal = Number(pendingTotalRow?.cnt ?? 0);
+
+  const pendingRows = db
+    .prepare(
+      `SELECT id, content, source, process_status, created_at
+       FROM raw_logs
+       WHERE process_status IN ('pending', 'failed')
+       ORDER BY id ASC
+       LIMIT 100`,
+    )
+    .all() as Array<{
+    id: number;
+    content: string;
+    source: string;
+    process_status: string;
+    created_at: string;
+  }>;
+
+  const anchors = buildLogTimeAnchors(pendingRows, timeCtx.tz);
+  const anchorMap = new Map(anchors.map((a) => [a.id, a]));
+  const pendingLogs = pendingRows.map((log) => {
+    const a = anchorMap.get(log.id);
+    return {
+      ...log,
+      local_time: a?.local_time ?? log.created_at,
+      local_date: a?.local_date ?? timeCtx.date,
+      tomorrow: a?.tomorrow,
+    };
+  });
+
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (opts.from) {
+    where.push('substr(created_at, 1, 10) >= ?');
+    params.push(opts.from);
+  }
+  if (opts.to) {
+    where.push('substr(created_at, 1, 10) <= ?');
+    params.push(opts.to);
+  }
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const logs = db
+    .prepare(
+      `SELECT id, content, source, process_status, ai_summary, error_detail, created_at
+       FROM raw_logs
+       ${whereSql}
+       ORDER BY id DESC
+       LIMIT ?`,
+    )
+    .all(...params, logLimit) as Array<Record<string, unknown>>;
+
+  const openTasks = db
+    .prepare(
+      `SELECT id, title, context, status, due_date, snooze_until, mention_count, is_focus, zombie_reason, source_log_id, created_at, updated_at
+       FROM tasks
+       WHERE status IN ('active', 'snoozed')
+       ORDER BY is_focus DESC, due_date IS NULL ASC, due_date ASC, updated_at DESC`,
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const closedTasks = db
+    .prepare(
+      `SELECT id, title, context, status, due_date, source_log_id, created_at, updated_at
+       FROM tasks
+       WHERE status IN ('done', 'dropped', 'ignored')
+       ORDER BY updated_at DESC
+       LIMIT ?`,
+    )
+    .all(includeArchived ? 100 : 20) as Array<Record<string, unknown>>;
+
+  const stale5d = addDaysToDateStr(timeCtx.date, -5);
+  const stale10d = addDaysToDateStr(timeCtx.date, -10);
+  const zombieCandidates = openTasks.filter((t) => {
+    if (t.status !== 'active') return false;
+    const updatedDay = String(t.updated_at ?? '').slice(0, 10);
+    const createdDay = String(t.created_at ?? '').slice(0, 10);
+    return (Number(t.mention_count ?? 1) >= 2 && updatedDay <= stale5d) || createdDay <= stale10d;
+  });
+
+  const memories = db
+    .prepare(
+      `SELECT id, content, source_log_id, created_at
+       FROM memory_notes
+       WHERE active = 1
+       ORDER BY id DESC
+       LIMIT 20`,
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const recentReviews = db
+    .prepare(
+      `SELECT id, review_type, content, read_at, created_at
+       FROM reviews
+       WHERE content != 'SILENT'
+       ORDER BY id DESC
+       LIMIT 10`,
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const lastReviewsRows = db
+    .prepare(
+      `SELECT review_type, MAX(created_at) AS last_at
+       FROM reviews
+       GROUP BY review_type`,
+    )
+    .all() as Array<{ review_type: string; last_at: string }>;
+  const lastReviewsByType: Record<string, string | null> = {
+    morning: null,
+    evening: null,
+    salvage: null,
+    summary: null,
+  };
+  for (const row of lastReviewsRows) {
+    lastReviewsByType[row.review_type] = row.last_at;
+  }
+
+  const pushCfg = readPushConfig(db);
+  const extCfg = readExternalAgentConfig(db);
+  const pendingJobs = listOpenAgentJobs(db, timeCtx.iso);
+  const seen = readAgentSeen(db);
+
+  return {
+    time: {
+      tz: timeCtx.tz,
+      today: timeCtx.date,
+      date_time: timeCtx.dateTime,
+      iso: timeCtx.iso,
+      weekday: timeCtx.weekday,
+    },
+    ai_mode: readAiMode(db),
+    daily_brief: getSetting(db, 'daily_brief') ?? '',
+    pending_total: pendingTotal,
+    has_more_pending: pendingTotal > pendingLogs.length,
+    pending_logs: pendingLogs,
+    pending_jobs: pendingJobs,
+    logs: logs.map((l) => ({ ...l })),
+    open_tasks: openTasks.map((t) => ({ ...t })),
+    closed_tasks: closedTasks.map((t) => ({ ...t })),
+    zombie_candidates: zombieCandidates.map((t) => ({ ...t })),
+    memories: memories.map((m) => ({ ...m })),
+    recent_reviews: recentReviews.map((r) => ({ ...r })),
+    last_reviews_by_type: lastReviewsByType,
+    schedule: {
+      cron_morning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
+      cron_evening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
+      cron_salvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
+    },
+    push_configured: {
+      bark: Boolean(pushCfg.barkUrl.trim()),
+      webhook: Boolean(pushCfg.webhookUrl.trim()),
+      telegram: Boolean(pushCfg.telegramBotToken.trim() && pushCfg.telegramChatId.trim()),
+      agent_webhook: Boolean(extCfg.webhookUrl.trim()),
+    },
+    last_agent_seen_at: seen.last_agent_seen_at,
+    last_agent_name: seen.last_agent_name,
+  };
+}
+
+export async function applyAgentPatch(
+  db: DatabaseSync,
+  queue: AiJobQueue,
+  payload: AgentPatchPayload,
+  opts: { tz?: string; events?: EventHub; agentName?: string } = {},
+): Promise<ApplyReducerOutcome & { remaining_pending_count: number }> {
+  const targetIds = new Set<number>(payload.processed_log_ids ?? []);
+  for (const op of payload.ops) {
+    if ('source_log_id' in op && typeof op.source_log_id === 'number') {
+      targetIds.add(op.source_log_id);
+    }
+  }
+
+  const outcome = await queue.enqueue('agent-patch', async () => {
+    const timeCtx = getTimeContext(opts.tz);
+    wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
+
+    const actionableLogs: Array<{
+      id: number;
+      content: string;
+      source: string;
+      created_at: string;
+    }> = [];
+    const alreadyProcessedIds: number[] = [];
+
+    if (targetIds.size > 0) {
+      const stmt = db.prepare(
+        'SELECT id, content, source, process_status, created_at FROM raw_logs WHERE id = ?',
+      );
+      for (const id of targetIds) {
+        const row = stmt.get(id) as
+          | {
+              id: number;
+              content: string;
+              source: string;
+              process_status: string;
+              created_at: string;
+            }
+          | undefined;
+        if (!row) continue;
+        if (row.process_status === 'processed') {
+          alreadyProcessedIds.push(row.id);
+        } else {
+          actionableLogs.push({
+            id: row.id,
+            content: row.content,
+            source: row.source,
+            created_at: row.created_at,
+          });
+        }
+      }
+    }
+
+    const res = applyReducerResult(db, actionableLogs, payload, timeCtx.iso, {
+      allowDirectAgentOps: true,
+    });
+    for (const pid of alreadyProcessedIds) {
+      res.warnings.push(`log_id=${pid} 已处理过，已跳过以防重复`);
+    }
+
+    const remainRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+      )
+      .get() as { cnt: number } | undefined;
+    const remainingPending = Number(remainRow?.cnt ?? 0);
+
+    if (payload.job_id !== undefined) {
+      completeAgentJob(db, payload.job_id, timeCtx.iso);
+    } else if (remainingPending === 0) {
+      completeOpenJobsByType(db, 'reduce', timeCtx.iso);
+    }
+
+    touchAgentSeen(db, timeCtx.iso, payload.agent_name ?? opts.agentName);
+    return { ...res, remaining_pending_count: remainingPending };
+  });
+
+  opts.events?.emit('logs');
+  opts.events?.emit('jobs');
+  opts.events?.emit('dashboard');
+  return outcome;
+}
+
+export async function publishAgentReview(
+  db: DatabaseSync,
+  queue: AiJobQueue,
+  payload: AgentReviewPayload,
+  opts: { tz?: string; fetchFn?: typeof fetch; events?: EventHub; agentName?: string } = {},
+): Promise<{ silent: boolean; review: ReviewItem; pushErrors: string[] }> {
+  const outcome = await queue.enqueue('agent-review', async () => {
+    const timeCtx = getTimeContext(opts.tz);
+    wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
+    const persisted = await persistReviewResult(db, payload.review_type, payload, timeCtx, {
+      notify: payload.notify ?? true,
+      fetchFn: opts.fetchFn,
+    });
+
+    if (payload.job_id !== undefined) {
+      completeAgentJob(db, payload.job_id, timeCtx.iso);
+    } else {
+      completeOpenJobsByType(db, payload.review_type, timeCtx.iso);
+    }
+
+    touchAgentSeen(db, timeCtx.iso, payload.agent_name ?? opts.agentName);
+    return persisted;
+  });
+
+  opts.events?.emit('reviews');
+  opts.events?.emit('jobs');
+  opts.events?.emit('dashboard');
+  return outcome;
+}
+
+export function createLogEntry(
+  db: DatabaseSync,
+  queue: AiJobQueue,
+  opts: {
+    content: string;
+    source: LogSource;
+    tz?: string;
+    events?: EventHub;
+  },
+): RawLogItem {
+  const timeCtx = getTimeContext(opts.tz);
+  const info = db
+    .prepare(
+      `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
+       VALUES (?, ?, 'pending', NULL, NULL, ?)`,
+    )
+    .run(opts.content, opts.source, timeCtx.iso);
+
+  const id = Number(info.lastInsertRowid);
+  const row = db
+    .prepare(
+      'SELECT id, content, source, process_status, ai_summary, error_detail, created_at FROM raw_logs WHERE id = ?',
+    )
+    .get(id) as unknown as RawLogItem;
+
+  const mode = readAiMode(db);
+  if (mode === 'api' && isAiConfigured(db)) {
+    queue.scheduleReduce();
+  } else if (mode === 'external') {
+    queue.scheduleExternalNotify();
+  }
+
+  opts.events?.emit('logs', { logId: id });
+  opts.events?.emit('dashboard');
+  return { ...row };
+}
+
+export function searchLogsData(
+  db: DatabaseSync,
+  params: {
+    q?: string;
+    from?: string;
+    to?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+): { logs: RawLogItem[]; total: number } {
+  const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
+  const offset = Math.max(params.offset ?? 0, 0);
+  const q = (params.q ?? '').trim();
+  const from = (params.from ?? '').trim();
+  const to = (params.to ?? '').trim();
+  const status = (params.status ?? '').trim();
+
+  const clauses: string[] = [];
+  const sqlParams: Array<string | number> = [];
+
+  if (q) {
+    clauses.push(
+      "(instr(lower(content), lower(?)) > 0 OR instr(lower(coalesce(ai_summary, '')), lower(?)) > 0)",
+    );
+    sqlParams.push(q, q);
+  }
+  if (from) {
+    clauses.push('substr(created_at, 1, 10) >= ?');
+    sqlParams.push(from);
+  }
+  if (to) {
+    clauses.push('substr(created_at, 1, 10) <= ?');
+    sqlParams.push(to);
+  }
+  if (status) {
+    clauses.push('process_status = ?');
+    sqlParams.push(status);
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs ${whereSql}`)
+    .get(...sqlParams) as { cnt: number };
+
+  const rows = db
+    .prepare(
+      `SELECT id, content, source, process_status, ai_summary, error_detail, created_at
+       FROM raw_logs
+       ${whereSql}
+       ORDER BY id DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...sqlParams, limit, offset) as unknown as RawLogItem[];
+
+  return {
+    logs: rows.map((r) => ({ ...r })),
+    total: totalRow.cnt,
+  };
+}
+
+export function executeTaskAction(
+  db: DatabaseSync,
+  taskId: string,
+  action: TaskAction,
+  opts: { tz?: string; events?: EventHub } = {},
+): { task: TaskItem; log_id: number } | null {
+  const timeCtx = getTimeContext(opts.tz);
+  const existing = db
+    .prepare('SELECT id, title FROM tasks WHERE id = ?')
+    .get(taskId) as { id: string; title: string } | undefined;
+
+  if (!existing) return null;
+
+  let nextStatus: TaskStatus = 'active';
+  let snoozeUntil: string | null = null;
+  let logContent = '';
+
+  switch (action) {
+    case 'complete':
+      nextStatus = 'done';
+      logContent = `[快捷操作] 已完成：${existing.title}`;
+      break;
+    case 'snooze_3d':
+      nextStatus = 'snoozed';
+      snoozeUntil = addDaysToDateStr(timeCtx.date, 3);
+      logContent = `[快捷操作] 推迟3天：${existing.title}`;
+      break;
+    case 'snooze_7d':
+      nextStatus = 'snoozed';
+      snoozeUntil = addDaysToDateStr(timeCtx.date, 7);
+      logContent = `[快捷操作] 推迟一周：${existing.title}`;
+      break;
+    case 'drop':
+      nextStatus = 'dropped';
+      logContent = `[快捷操作] 放弃任务：${existing.title}`;
+      break;
+    case 'ignore':
+      nextStatus = 'ignored';
+      logContent = `[纠偏] 误识别为任务，已忽略：${existing.title}`;
+      break;
+    case 'restore':
+      nextStatus = 'active';
+      snoozeUntil = null;
+      logContent = `[快捷操作] 恢复为活跃任务：${existing.title}`;
+      break;
+  }
+
+  let logId = 0;
+  inTransaction(db, () => {
+    db.prepare(
+      `UPDATE tasks
+       SET status = ?,
+           snooze_until = ?,
+           is_focus = 0,
+           zombie_reason = NULL,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(nextStatus, snoozeUntil, timeCtx.iso, taskId);
+
+    const logRes = db
+      .prepare(
+        `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
+         VALUES (?, 'quick_action', 'skipped', '快捷状态双写', NULL, ?)`,
+      )
+      .run(logContent, timeCtx.iso);
+    logId = Number(logRes.lastInsertRowid);
+  });
+
+  const updated = db
+    .prepare(
+      `SELECT t.*, l.content AS source_log_content
+       FROM tasks t
+       LEFT JOIN raw_logs l ON l.id = t.source_log_id
+       WHERE t.id = ?`,
+    )
+    .get(taskId) as unknown as TaskItem;
+
+  opts.events?.emit('logs', { logId });
+  opts.events?.emit('dashboard');
+
+  return {
+    task: { ...updated },
+    log_id: logId,
+  };
+}
+
+export function getSafeAgentSettings(
+  db: DatabaseSync,
+  env: NodeJS.ProcessEnv = process.env,
+  tz?: string,
+) {
+  const timeCtx = getTimeContext(tz);
+  const ext = readExternalAgentConfig(db);
+  return {
+    aiMode: readAiMode(db),
+    cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
+    cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
+    cronSalvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
+    publicUrl: ext.publicUrl || resolvePublicBaseUrl(db, env),
+    aiConfigured: isAiConfigured(db),
+    tz: timeCtx.tz,
+  };
+}
+
+export function updateSafeAgentSettings(
+  db: DatabaseSync,
+  queue: AiJobQueue,
+  cron: CronManager,
+  env: NodeJS.ProcessEnv,
+  tz: string | undefined,
+  payload: AgentSafeSettingsUpdate,
+  opts: { events?: EventHub; agentName?: string } = {},
+) {
+  const cronPairs: Array<[string, string | undefined, string]> = [
+    ['cron_morning', payload.cronMorning, '晨间简报 Cron'],
+    ['cron_evening', payload.cronEvening, '晚间捡漏 Cron'],
+    ['cron_salvage', payload.cronSalvage, '周期打捞 Cron'],
+  ];
+  for (const [, expr, label] of cronPairs) {
+    if (expr !== undefined) {
+      const err = validateCronExpr(expr);
+      if (err) {
+        throw new Error(`${label} 表达式无效：${err}`);
+      }
+    }
+  }
+
+  const timeCtx = getTimeContext(tz);
+  inTransaction(db, () => {
+    if (payload.aiMode === 'api' || payload.aiMode === 'external') {
+      saveAiMode(db, payload.aiMode);
+    }
+    for (const [key, expr] of cronPairs) {
+      if (expr !== undefined) {
+        setSetting(db, key, expr.trim());
+      }
+    }
+    if (payload.publicUrl !== undefined) {
+      const ext = readExternalAgentConfig(db);
+      saveExternalAgentConfig(db, {
+        ...ext,
+        publicUrl: payload.publicUrl.trim().replace(/\/+$/, ''),
+      });
+    }
+    touchAgentSeen(db, timeCtx.iso, opts.agentName);
+  });
+
+  if (readAiMode(db) === 'external') {
+    queue.clearPendingTimers();
+  }
+  cron.reload();
+
+  if (readAiMode(db) === 'api' && isAiConfigured(db)) {
+    const pending = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
+      .get() as { cnt: number };
+    if ((pending?.cnt ?? 0) > 0) {
+      queue.scheduleReduce();
+    }
+  }
+
+  opts.events?.emit('settings');
+  opts.events?.emit('dashboard');
+  return getSafeAgentSettings(db, env, tz);
+}

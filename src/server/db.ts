@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -7,7 +7,7 @@ import {
   createDefaultAiConfigStore,
   reconcileThinking,
 } from '../shared/aiCatalog.js';
-import type { AiConfigStore, PushConfig } from '../shared/types.js';
+import type { AiConfigStore, ExternalAgentConfig, PushConfig } from '../shared/types.js';
 
 const BUSY_TIMEOUT_MS = 5000;
 
@@ -66,6 +66,24 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
       );
     `);
   },
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_type TEXT NOT NULL,
+        trigger_source TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        payload_json TEXT,
+        claimed_by TEXT,
+        claimed_until TEXT,
+        error_detail TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_jobs_status_type
+        ON agent_jobs(status, job_type, created_at);
+    `);
+  },
 ];
 
 function migrate(db: DatabaseSync): void {
@@ -84,6 +102,27 @@ function migrate(db: DatabaseSync): void {
 export function resolveDbPath(dataDir?: string): string {
   const dir = (dataDir ?? process.env.DATA_DIR ?? './data').trim() || './data';
   return join(dir, 'app.db');
+}
+
+export function assertDataDirWritable(dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  const dir = dirname(dbPath);
+  try {
+    mkdirSync(dir, { recursive: true });
+    accessSync(dir, constants.R_OK | constants.W_OK);
+    const probePath = join(dir, `.minday-write-test-${process.pid}`);
+    writeFileSync(probePath, 'ok', 'utf8');
+    unlinkSync(probePath);
+  } catch (err) {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 'N/A';
+    const gid = typeof process.getgid === 'function' ? process.getgid() : 'N/A';
+    const code = (err as NodeJS.ErrnoException)?.code ?? 'ERR';
+    throw new Error(
+      `数据目录 "${dir}" 不可写（${code}），当前进程 UID=${uid}, GID=${gid}。` +
+        `NAS/Docker 部署请将宿主机目录属主设为 ${uid}:${gid}（chown -R ${uid}:${gid} ./data），` +
+        `或在 compose.yaml 中设置 PUID/PGID 为宿主机目录对应的用户 ID。原始错误：${(err as Error).message}`,
+    );
+  }
 }
 
 export function openDb(dbPath: string): DatabaseSync {
@@ -164,6 +203,12 @@ export const DEFAULT_PUSH_CONFIG: PushConfig = {
   telegramChatId: '',
 };
 
+export const DEFAULT_EXTERNAL_AGENT_CONFIG: ExternalAgentConfig = {
+  webhookUrl: '',
+  webhookSecret: '',
+  publicUrl: '',
+};
+
 function seedAiConfigFromEnv(env: NodeJS.ProcessEnv): AiConfigStore {
   const base = createDefaultAiConfigStore();
   const providerHint = env.AI_PROVIDER?.trim();
@@ -208,7 +253,7 @@ function seedAiConfigFromEnv(env: NodeJS.ProcessEnv): AiConfigStore {
 export function ensureBootstrapSettings(db: DatabaseSync, env: NodeJS.ProcessEnv = process.env): void {
   inTransaction(db, () => {
     if (!getSetting(db, 'api_token')) {
-      setSetting(db, 'api_token', randomBytes(32).toString('hex'));
+      setSetting(db, 'api_token', env.API_TOKEN?.trim() || randomBytes(32).toString('hex'));
     }
     if (!getSetting(db, 'cookie_secret')) {
       const secret = env.COOKIE_SECRET?.trim() || randomBytes(32).toString('hex');
@@ -232,11 +277,20 @@ export function ensureBootstrapSettings(db: DatabaseSync, env: NodeJS.ProcessEnv
     if (!getSetting(db, 'push_config')) {
       setSetting(db, 'push_config', JSON.stringify(DEFAULT_PUSH_CONFIG));
     }
+    if (!getSetting(db, 'external_agent_config')) {
+      const seededExternal: ExternalAgentConfig = {
+        webhookUrl: env.AGENT_WEBHOOK_URL?.trim() || '',
+        webhookSecret: env.AGENT_WEBHOOK_SECRET?.trim() || '',
+        publicUrl: env.PUBLIC_URL?.trim().replace(/\/+$/, '') || '',
+      };
+      setSetting(db, 'external_agent_config', JSON.stringify(seededExternal));
+    }
     if (!getSetting(db, 'ai_config')) {
       setSetting(db, 'ai_config', JSON.stringify(seedAiConfigFromEnv(env)));
     }
     if (!getSetting(db, 'ai_mode')) {
-      setSetting(db, 'ai_mode', 'api');
+      const mode = env.AI_MODE?.trim() === 'external' ? 'external' : 'api';
+      setSetting(db, 'ai_mode', mode);
     }
   });
 }

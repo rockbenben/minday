@@ -1,16 +1,27 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { ReviewTypeSchema } from '../../shared/types.js';
+import { dispatchExternalAgentWebhook, enqueueAgentJob } from '../agentJobs.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import type { LlmCaller } from '../ai/reducer.js';
 import { runReview } from '../ai/reviewer.js';
+import { readAiMode } from '../ai/settings.js';
+import type { EventHub } from '../events.js';
+import { resolvePublicBaseUrl } from '../network.js';
 import { getTimeContext } from '../time.js';
 
 export function createReviewRoutes(
   db: DatabaseSync,
   queue: AiJobQueue,
-  opts: { tz?: string; llmCaller?: LlmCaller; fetchFn?: typeof fetch } = {},
+  opts: {
+    tz?: string;
+    env?: NodeJS.ProcessEnv;
+    llmCaller?: LlmCaller;
+    fetchFn?: typeof fetch;
+    events?: EventHub;
+  } = {},
 ): Hono {
+  const env = opts.env ?? process.env;
   const app = new Hono();
 
   app.get('/', (c) => {
@@ -41,6 +52,8 @@ export function createReviewRoutes(
     if (Number(info.changes ?? 0) === 0) {
       return c.json({ error: '简报不存在' }, 404);
     }
+    opts.events?.emit('reviews');
+    opts.events?.emit('dashboard');
     return c.json({ ok: true });
   });
 
@@ -54,9 +67,51 @@ export function createReviewRoutes(
 
     const parsed = ReviewTypeSchema.safeParse(body.type);
     if (!parsed.success) {
-      return c.json({ error: '回顾类型必须是 morning / evening / salvage' }, 400);
+      return c.json({ error: '回顾类型必须是 morning / evening / salvage / summary' }, 400);
     }
     const dryRun = Boolean(body.dry_run);
+
+    if (readAiMode(db) === 'external') {
+      const timeCtx = getTimeContext(opts.tz);
+      const { job } = enqueueAgentJob(db, {
+        jobType: parsed.data,
+        triggerSource: 'manual',
+        nowIso: timeCtx.iso,
+        dedupePending: true,
+      });
+      const pendingRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+        )
+        .get() as { cnt: number } | undefined;
+      let origin: string | undefined;
+      try {
+        origin = new URL(c.req.url).origin;
+      } catch {
+        origin = undefined;
+      }
+      await dispatchExternalAgentWebhook(
+        db,
+        {
+          event: `manual.${parsed.data}`,
+          job,
+          pendingLogsCount: Number(pendingRow?.cnt ?? 0),
+          publicUrl: resolvePublicBaseUrl(db, env, origin),
+          nowIso: timeCtx.iso,
+        },
+        { fetchFn: opts.fetchFn },
+      );
+      opts.events?.emit('jobs', { jobId: job.id, jobType: parsed.data });
+      opts.events?.emit('dashboard');
+      return c.json({
+        skipped: false,
+        dryRun: false,
+        silent: false,
+        review: null,
+        dispatched: true,
+        job,
+      });
+    }
 
     try {
       const result = await queue.enqueue(`review-${parsed.data}`, () =>
@@ -70,6 +125,8 @@ export function createReviewRoutes(
       if (result.skipped) {
         return c.json({ error: '请先在设置中完成 AI 服务商配置' }, 400);
       }
+      opts.events?.emit('reviews');
+      opts.events?.emit('dashboard');
       return c.json(result);
     } catch (err) {
       return c.json({ error: (err as Error).message }, 400);

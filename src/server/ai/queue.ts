@@ -3,7 +3,10 @@ export class AiJobQueue {
   private activeCount = 0;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private externalDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private externalMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private reduceHandler: (() => Promise<void>) | null = null;
+  private externalNotifyHandler: (() => Promise<void>) | null = null;
   private closed = false;
 
   private readonly debounceMs: number;
@@ -16,6 +19,10 @@ export class AiJobQueue {
 
   setReduceHandler(handler: () => Promise<void>): void {
     this.reduceHandler = handler;
+  }
+
+  setExternalNotifyHandler(handler: () => Promise<void>): void {
+    this.externalNotifyHandler = handler;
   }
 
   get isProcessing(): boolean {
@@ -42,7 +49,7 @@ export class AiJobQueue {
     return next;
   }
 
-  private clearTimers(): void {
+  private clearReduceTimers(): void {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -51,6 +58,22 @@ export class AiJobQueue {
       clearTimeout(this.maxWaitTimer);
       this.maxWaitTimer = null;
     }
+  }
+
+  private clearExternalTimers(): void {
+    if (this.externalDebounceTimer) {
+      clearTimeout(this.externalDebounceTimer);
+      this.externalDebounceTimer = null;
+    }
+    if (this.externalMaxWaitTimer) {
+      clearTimeout(this.externalMaxWaitTimer);
+      this.externalMaxWaitTimer = null;
+    }
+  }
+
+  clearPendingTimers(): void {
+    this.clearReduceTimers();
+    this.clearExternalTimers();
   }
 
   scheduleReduce(): void {
@@ -70,15 +93,41 @@ export class AiJobQueue {
     }
   }
 
+  scheduleExternalNotify(): void {
+    if (this.closed || !this.externalNotifyHandler) return;
+
+    if (this.externalDebounceTimer) {
+      clearTimeout(this.externalDebounceTimer);
+    }
+    this.externalDebounceTimer = setTimeout(() => {
+      this.flushScheduledExternalNotify();
+    }, this.debounceMs);
+
+    if (!this.externalMaxWaitTimer) {
+      this.externalMaxWaitTimer = setTimeout(() => {
+        this.flushScheduledExternalNotify();
+      }, this.maxWaitMs);
+    }
+  }
+
   private flushScheduledReduce(): void {
-    this.clearTimers();
+    this.clearReduceTimers();
     if (this.closed || !this.reduceHandler) return;
     const handler = this.reduceHandler;
     void this.enqueue('reduce-debounced', handler).catch(() => undefined);
   }
 
+  private flushScheduledExternalNotify(): void {
+    this.clearExternalTimers();
+    if (this.closed || !this.externalNotifyHandler) return;
+    const handler = this.externalNotifyHandler;
+    void handler().catch((err) => {
+      console.error('[aiJobQueue] external notify failed:', err);
+    });
+  }
+
   triggerReduceNow(): Promise<void> {
-    this.clearTimers();
+    this.clearReduceTimers();
     if (this.closed || !this.reduceHandler) {
       return Promise.resolve();
     }
@@ -88,7 +137,7 @@ export class AiJobQueue {
 
   async drain(): Promise<void> {
     this.closed = true;
-    this.clearTimers();
+    this.clearPendingTimers();
     await this.tail;
   }
 }

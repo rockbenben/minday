@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, Drawer, Empty, Tag, message } from 'antd';
 import { CheckOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
-import type { ReviewItem, ReviewType } from '../../shared/types.js';
+import type { AiMode, ReviewItem, ReviewType } from '../../shared/types.js';
 
 const TYPE_LABEL: Record<ReviewType, string> = {
   morning: '晨间定调',
@@ -61,11 +61,12 @@ export function ReviewBanner({ review, onDismiss }: ReviewBannerProps) {
 
 interface ReviewDrawerProps {
   open: boolean;
+  aiMode: AiMode;
   onClose: () => void;
   onReviewGenerated: () => void;
 }
 
-export function ReviewDrawer({ open, onClose, onReviewGenerated }: ReviewDrawerProps) {
+export function ReviewDrawer({ open, aiMode, onClose, onReviewGenerated }: ReviewDrawerProps) {
   const [items, setItems] = useState<ReviewItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [triggering, setTriggering] = useState<ReviewType | null>(null);
@@ -93,7 +94,9 @@ export function ReviewDrawer({ open, onClose, onReviewGenerated }: ReviewDrawerP
     setTriggering(type);
     try {
       const res = await api.triggerReview(type, false);
-      if (res.silent) {
+      if (res.dispatched) {
+        msgApi.success(`已派发「${TYPE_LABEL[type]}」任务，等待外部 Agent 处理`);
+      } else if (res.silent) {
         msgApi.info('当前事项较少，助理判断保持静默（SILENT）');
       } else {
         msgApi.success(`已生成${TYPE_LABEL[type]}简报`);
@@ -117,7 +120,9 @@ export function ReviewDrawer({ open, onClose, onReviewGenerated }: ReviewDrawerP
     >
       {contextHolder}
       <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
-        <div className="mb-2 text-xs text-zinc-400">手动立即生成简报</div>
+        <div className="mb-2 text-xs text-zinc-400">
+          {aiMode === 'external' ? '派发回顾任务给外部 Agent' : '手动立即生成简报'}
+        </div>
         <div className="flex flex-wrap gap-2">
           {(['morning', 'evening', 'salvage'] as const).map((type) => (
             <Button

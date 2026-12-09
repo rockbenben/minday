@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   configProblem,
+  maskExternalAgentConfigForClient,
   maskKey,
   mergeEndpoint,
+  mergeExternalAgentConfig,
 } from '../src/server/ai/settings.js';
 
 describe('AI settings masking and validation', () => {
@@ -72,5 +74,62 @@ describe('AI settings masking and validation', () => {
         model: 'qwen2.5:7b',
       }),
     ).toBeNull();
+
+    expect(
+      configProblem({
+        protocol: 'openai',
+        baseUrl: 'http://192.168.1.10:11434/v1',
+        apiKey: '',
+        model: 'qwen2.5:7b',
+      }),
+    ).toBeNull();
+
+    expect(
+      configProblem({
+        protocol: 'openai',
+        baseUrl: 'http://10.0.0.8:8000/v1',
+        apiKey: '',
+        model: 'local-model',
+      }),
+    ).toBeNull();
+
+    expect(
+      configProblem({
+        protocol: 'openai',
+        baseUrl: 'http://ollama.local:11434/v1',
+        apiKey: '',
+        model: 'qwen2.5:7b',
+      }),
+    ).toBeNull();
+  });
+
+  it('masks externalAgentConfig webhookSecret and clears secret on origin change', () => {
+    const stored = {
+      webhookUrl: 'http://192.168.1.50:18789/hooks/minday',
+      webhookSecret: 'super-secret-token-1234',
+      publicUrl: 'http://192.168.1.20:3000',
+    };
+    const masked = maskExternalAgentConfigForClient(stored);
+    expect(masked.webhookSecret).toBe('••••1234');
+
+    const sameOrigin = mergeExternalAgentConfig(
+      {
+        webhookUrl: 'http://192.168.1.50:18789/hooks/v2',
+        webhookSecret: '••••1234',
+        publicUrl: 'http://192.168.1.20:3000/',
+      },
+      stored,
+    );
+    expect(sameOrigin.webhookSecret).toBe('super-secret-token-1234');
+    expect(sameOrigin.publicUrl).toBe('http://192.168.1.20:3000');
+
+    const movedOrigin = mergeExternalAgentConfig(
+      {
+        webhookUrl: 'http://evil.example.com/hook',
+        webhookSecret: '••••1234',
+      },
+      stored,
+    );
+    expect(movedOrigin.webhookSecret).toBe('');
   });
 });

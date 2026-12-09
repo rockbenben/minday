@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Divider, Drawer, Input, Radio, message } from 'antd';
+import { Alert, Button, Divider, Drawer, Input, Radio, Tag, message } from 'antd';
 import {
+  ApiOutlined,
   CopyOutlined,
+  DownloadOutlined,
   LogoutOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -11,9 +13,11 @@ import { api } from '../api.js';
 import type {
   AiConfigStore,
   AiMode,
+  ExternalAgentConfig,
   PushConfig,
   SettingsResponse,
 } from '../../shared/types.js';
+import { copyToClipboard } from '../utils/clipboard.js';
 import { AiSettingsSection } from './AiSettingsSection.js';
 
 interface SettingsDrawerProps {
@@ -41,6 +45,11 @@ export function SettingsDrawer({
     telegramBotToken: '',
     telegramChatId: '',
   });
+  const [externalAgentConfig, setExternalAgentConfig] = useState<ExternalAgentConfig>({
+    webhookUrl: '',
+    webhookSecret: '',
+    publicUrl: '',
+  });
   const [saving, setSaving] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [msgApi, contextHolder] = message.useMessage();
@@ -55,6 +64,7 @@ export function SettingsDrawer({
       setCronEvening(res.cronEvening);
       setCronSalvage(res.cronSalvage);
       setPushConfig(res.pushConfig);
+      setExternalAgentConfig(res.externalAgentConfig);
     } catch (err) {
       msgApi.error((err as Error).message);
     }
@@ -77,11 +87,13 @@ export function SettingsDrawer({
         cronEvening,
         cronSalvage,
         pushConfig,
+        externalAgentConfig,
       });
       setStored(updated);
       setAiMode(updated.aiMode);
       setAiConfig(updated.aiConfig);
       setPushConfig(updated.pushConfig);
+      setExternalAgentConfig(updated.externalAgentConfig);
       msgApi.success('设置已保存并热生效');
       onSaved();
     } catch (err) {
@@ -105,20 +117,46 @@ export function SettingsDrawer({
   };
 
   const copyText = async (val: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(val);
+    const ok = await copyToClipboard(val);
+    if (ok) {
       msgApi.success(`已复制${label}`);
-    } catch {
+    } else {
       msgApi.warning('浏览器未授予剪贴板权限，请手动复制');
     }
   };
 
+  const effectiveBaseUrl = (
+    externalAgentConfig.publicUrl.trim() || window.location.origin
+  ).replace(/\/+$/, '');
+
   const curlSnippet = stored
-    ? `curl -X POST ${window.location.origin}/api/logs \\\n  -H "Authorization: Bearer ${stored.apiToken}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"content":"明天下午记得续费域名"}'`
+    ? `curl -X POST ${effectiveBaseUrl}/api/logs \\\n  -H "Authorization: Bearer ${stored.apiToken}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"content":"明天下午记得续费域名"}'`
     : '';
 
   const agentPromptSnippet = stored
-    ? `请帮我接入并整理 minday 个人助理系统（地址：${window.location.origin}）。\n鉴权请求头：Authorization: Bearer ${stored.apiToken}\n\n步骤：\n1. 先请求 GET ${window.location.origin}/api/agent/guide 查看完整协议与示例；\n2. 请求 GET ${window.location.origin}/api/agent/context（支持 ?from=YYYY-MM-DD&to=YYYY-MM-DD&include_archived=1）读取待整理日志、任务与记忆；\n3. 如有待整理日志，通过 POST ${window.location.origin}/api/agent/patch 提交增量 Patch Ops（对纯碎碎念用 noop，不强造待办）；\n4. 如需生成回顾、晨晚报或阶段总结，通过 POST ${window.location.origin}/api/agent/review 写回页面顶部简报卡。`
+    ? `请帮我接入并托管整理 minday 个人助理系统（地址：${effectiveBaseUrl}）。\n鉴权请求头：Authorization: Bearer ${stored.apiToken}\n\n步骤：\n1. 如支持 MCP，可直接连接 ${effectiveBaseUrl}/api/mcp（Streamable HTTP + Bearer Token）；或先请求 GET ${effectiveBaseUrl}/api/agent/guide 查看完整协议；\n2. 请求 GET ${effectiveBaseUrl}/api/agent/jobs 检查待整理日志数与排队作业（reduce/morning/evening/salvage）；\n3. 请求 GET ${effectiveBaseUrl}/api/agent/context（支持 ?from=YYYY-MM-DD&to=YYYY-MM-DD&include_archived=1）读取待整理日志、任务与记忆；\n4. 通过 POST ${effectiveBaseUrl}/api/agent/patch 提交增量 Patch Ops（对纯碎碎念用 noop，不强造待办；直接操作可省略 source_log_id）；\n5. 通过 POST ${effectiveBaseUrl}/api/agent/review 写回晨晚报、僵尸打捞或阶段总结到页面顶部简报卡。`
+    : '';
+
+  const mcpConfigSnippet = stored
+    ? JSON.stringify(
+        {
+          mcpServers: {
+            minday: {
+              type: 'http',
+              url: `${effectiveBaseUrl}/api/mcp`,
+              headers: {
+                Authorization: `Bearer ${stored.apiToken}`,
+              },
+            },
+          },
+        },
+        null,
+        2,
+      )
+    : '';
+
+  const skillCmdSnippet = stored
+    ? `curl -H "Authorization: Bearer ${stored.apiToken}" ${effectiveBaseUrl}/api/agent/skill -o SKILL.md`
     : '';
 
   return (
@@ -174,8 +212,8 @@ export function SettingsDrawer({
               <Alert
                 type="info"
                 showIcon
-                title="当前为外部 Agent 托管模式"
-                description="页面只负责零摩擦记录、双写操作与展示；内置定时回顾已暂停，零 API 额度消耗。你可以用 Claude Code / Codex / Antigravity / OpenClaw 通过下方接入指令来读取回顾、总结并写回。"
+                title="当前为外部 Agent 托管模式（全功能托管）"
+                description="内置 API 调用已彻底关闭（零 API 额度消耗）。页面捕获、手动触发与下方 Cron 调度会自动生成排队作业（/api/agent/jobs）并触发可选 Webhook 唤醒，外部 Agent 可通过 REST 或 Streamable HTTP MCP（/api/mcp）托管全部整理、回顾、任务与调度功能。"
               />
             )}
           </div>
@@ -188,34 +226,81 @@ export function SettingsDrawer({
                 inDocker={stored.inDocker}
                 onChange={setAiConfig}
               />
-
               <Divider className="!my-4" />
+            </>
+          )}
 
+          <div className="space-y-3">
+            <div className="text-sm font-medium text-zinc-200">
+              主动简报 Cron 调度
+              <span className="ml-2 text-xs font-normal text-zinc-500">
+                {aiMode === 'external'
+                  ? '（外部模式下到点自动生成待办作业并触发唤醒 Webhook）'
+                  : '（到点自动调用内置模型生成简报）'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">晨间定调</div>
+                <Input
+                  value={cronMorning}
+                  onChange={(e) => setCronMorning(e.target.value)}
+                  placeholder="0 9 * * *"
+                />
+              </div>
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">晚间捡漏</div>
+                <Input
+                  value={cronEvening}
+                  onChange={(e) => setCronEvening(e.target.value)}
+                  placeholder="0 21 * * *"
+                />
+              </div>
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">僵尸打捞</div>
+                <Input
+                  value={cronSalvage}
+                  onChange={(e) => setCronSalvage(e.target.value)}
+                  placeholder="0 20 */3 * *"
+                />
+              </div>
+            </div>
+          </div>
+
+          {aiMode === 'external' && (
+            <>
+              <Divider className="!my-4" />
               <div className="space-y-3">
-                <div className="text-sm font-medium text-zinc-200">主动简报 Cron 调度</div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="text-sm font-medium text-zinc-200">
+                  外部 Agent 唤醒 Webhook（可选，不填则由外部 Agent 定时轮询 /api/agent/jobs）
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <div className="mb-1 text-xs text-zinc-400">晨间定调</div>
+                    <div className="mb-1 text-xs text-zinc-400">Agent 唤醒 Webhook URL</div>
                     <Input
-                      value={cronMorning}
-                      onChange={(e) => setCronMorning(e.target.value)}
-                      placeholder="0 9 * * *"
+                      value={externalAgentConfig.webhookUrl}
+                      onChange={(e) =>
+                        setExternalAgentConfig({
+                          ...externalAgentConfig,
+                          webhookUrl: e.target.value,
+                        })
+                      }
+                      placeholder="http://192.168.1.50:18789/hooks/minday"
                     />
                   </div>
                   <div>
-                    <div className="mb-1 text-xs text-zinc-400">晚间捡漏</div>
-                    <Input
-                      value={cronEvening}
-                      onChange={(e) => setCronEvening(e.target.value)}
-                      placeholder="0 21 * * *"
-                    />
-                  </div>
-                  <div>
-                    <div className="mb-1 text-xs text-zinc-400">僵尸打捞</div>
-                    <Input
-                      value={cronSalvage}
-                      onChange={(e) => setCronSalvage(e.target.value)}
-                      placeholder="0 20 */3 * *"
+                    <div className="mb-1 text-xs text-zinc-400">
+                      Webhook Secret（HMAC-SHA256 签名 + Bearer）
+                    </div>
+                    <Input.Password
+                      value={externalAgentConfig.webhookSecret}
+                      onChange={(e) =>
+                        setExternalAgentConfig({
+                          ...externalAgentConfig,
+                          webhookSecret: e.target.value,
+                        })
+                      }
+                      placeholder="可选，未改动打码串将保留原密钥"
                     />
                   </div>
                 </div>
@@ -271,9 +356,11 @@ export function SettingsDrawer({
 
           <Divider className="!my-4" />
 
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-medium text-zinc-200">外部 Agent 与快捷接入（Bearer Token）</div>
+              <div className="text-sm font-medium text-zinc-200">
+                外部 Agent 与局域网 NAS 接入（Bearer Token）
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="small"
@@ -282,7 +369,21 @@ export function SettingsDrawer({
                   icon={<RobotOutlined />}
                   onClick={() => void copyText(agentPromptSnippet, '外部 Agent 接入指令')}
                 >
-                  复制 Agent 接入指令
+                  复制接入指令
+                </Button>
+                <Button
+                  size="small"
+                  icon={<ApiOutlined />}
+                  onClick={() => void copyText(mcpConfigSnippet, 'MCP 配置 JSON')}
+                >
+                  复制 MCP 配置
+                </Button>
+                <Button
+                  size="small"
+                  icon={<DownloadOutlined />}
+                  onClick={() => void copyText(skillCmdSnippet, 'Skill 下载命令')}
+                >
+                  复制 Skill 命令
                 </Button>
                 <Button
                   size="small"
@@ -302,9 +403,42 @@ export function SettingsDrawer({
                 </Button>
               </div>
             </div>
+
+            <div>
+              <div className="mb-1 text-xs text-zinc-400">
+                对外访问地址（PUBLIC_URL，选填，默认使用当前浏览器地址）
+              </div>
+              <Input
+                value={externalAgentConfig.publicUrl}
+                onChange={(e) =>
+                  setExternalAgentConfig({
+                    ...externalAgentConfig,
+                    publicUrl: e.target.value,
+                  })
+                }
+                placeholder={window.location.origin}
+              />
+              {stored.lanUrls.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-500">检测到局域网地址：</span>
+                  {stored.lanUrls.map((u) => (
+                    <Tag
+                      key={u}
+                      className="!m-0 cursor-pointer border border-zinc-700 hover:border-emerald-500/60"
+                      onClick={() =>
+                        setExternalAgentConfig({ ...externalAgentConfig, publicUrl: u })
+                      }
+                    >
+                      {u}
+                    </Tag>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <Input readOnly value={stored.apiToken} className="font-mono text-xs" />
             <div className="text-[11px] text-zinc-500">
-              开放端点：GET /api/agent/guide · GET /api/agent/context · POST /api/agent/patch · POST /api/agent/review · GET /api/logs
+              MCP：POST /api/mcp · 作业队列：GET /api/agent/jobs · 协议：GET /api/agent/guide · Skill：GET /api/agent/skill · 实时流：GET /api/events
             </div>
             <pre className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-[11px] text-zinc-400 overflow-x-auto m-0">
               {curlSnippet}

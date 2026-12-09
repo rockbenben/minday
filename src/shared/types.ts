@@ -63,14 +63,91 @@ export const ReducerResponseSchema = z.object({
 
 export type ReducerResponse = z.infer<typeof ReducerResponseSchema>;
 
+export const AgentPatchOpSchema = z.discriminatedUnion('op', [
+  z.object({
+    op: z.literal('create'),
+    title: z.string().trim().min(1),
+    context: z.string().default(''),
+    due_date: DateStrSchema.nullable().optional(),
+    source_log_id: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('update'),
+    task_id: z.string().trim().min(1),
+    title: z.string().trim().min(1).optional(),
+    context_append: z.string().optional(),
+    due_date: DateStrSchema.nullable().optional(),
+    reopen: z.boolean().optional(),
+    increment_mention: z.boolean().default(true),
+    clear_zombie: z.boolean().optional(),
+    zombie_reason: z.string().trim().nullable().optional(),
+    source_log_id: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('complete'),
+    task_id: z.string().trim().min(1),
+    source_log_id: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('drop'),
+    task_id: z.string().trim().min(1),
+    source_log_id: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('snooze'),
+    task_id: z.string().trim().min(1),
+    snooze_until: DateStrSchema,
+    source_log_id: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('add_memory'),
+    content: z.string().trim().min(1),
+    source_log_id: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('archive_memory'),
+    memory_id: z.number().int(),
+    source_log_id: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('noop'),
+    source_log_id: z.number().int(),
+    reason: z.string().optional(),
+  }),
+]);
+
+export type AgentPatchOp = z.infer<typeof AgentPatchOpSchema>;
+
 export const ReviewTypeSchema = z.enum(['morning', 'evening', 'salvage', 'summary']);
 export type ReviewType = z.infer<typeof ReviewTypeSchema>;
+
+export const AgentJobTypeSchema = z.enum(['reduce', 'morning', 'evening', 'salvage', 'summary']);
+export type AgentJobType = z.infer<typeof AgentJobTypeSchema>;
+export type AgentJobStatus = 'pending' | 'claimed' | 'done' | 'failed';
+
+export interface AgentJobItem {
+  id: number;
+  job_type: AgentJobType;
+  trigger_source: string;
+  status: AgentJobStatus;
+  payload_json: string | null;
+  claimed_by: string | null;
+  claimed_until: string | null;
+  error_detail: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export const AiModeSchema = z.enum(['api', 'external']);
 export type AiMode = z.infer<typeof AiModeSchema>;
 
-export const AgentPatchPayloadSchema = ReducerResponseSchema.extend({
+export const AgentPatchPayloadSchema = z.object({
+  ops: z.array(AgentPatchOpSchema),
+  daily_focus_ids: z.array(z.string()).max(3).optional(),
+  daily_brief: z.string().optional(),
   processed_log_ids: z.array(z.number().int()).optional(),
+  job_id: z.number().int().optional(),
+  agent_name: z.string().trim().max(80).optional(),
 });
 export type AgentPatchPayload = z.infer<typeof AgentPatchPayloadSchema>;
 
@@ -94,8 +171,19 @@ export type ReviewerResponse = z.infer<typeof ReviewerResponseSchema>;
 export const AgentReviewPayloadSchema = ReviewerResponseSchema.extend({
   review_type: ReviewTypeSchema.default('summary'),
   notify: z.boolean().optional(),
+  job_id: z.number().int().optional(),
+  agent_name: z.string().trim().max(80).optional(),
 });
 export type AgentReviewPayload = z.infer<typeof AgentReviewPayloadSchema>;
+
+export const AgentSafeSettingsUpdateSchema = z.object({
+  aiMode: AiModeSchema.optional(),
+  cronMorning: z.string().optional(),
+  cronEvening: z.string().optional(),
+  cronSalvage: z.string().optional(),
+  publicUrl: z.string().optional(),
+});
+export type AgentSafeSettingsUpdate = z.infer<typeof AgentSafeSettingsUpdateSchema>;
 
 export const TaskActionSchema = z.enum([
   'complete',
@@ -133,7 +221,13 @@ export interface PushConfig {
   telegramChatId: string;
 }
 
-export type LogSource = 'web' | 'api' | 'quick_action';
+export interface ExternalAgentConfig {
+  webhookUrl: string;
+  webhookSecret: string;
+  publicUrl: string;
+}
+
+export type LogSource = 'web' | 'api' | 'quick_action' | 'agent';
 export type LogProcessStatus = 'pending' | 'processed' | 'skipped' | 'failed';
 export type TaskStatus = 'active' | 'done' | 'dropped' | 'snoozed' | 'ignored';
 
@@ -179,6 +273,9 @@ export interface SyncState {
   is_processing: boolean;
   ai_configured: boolean;
   ai_mode: AiMode;
+  pending_jobs_count: number;
+  last_agent_seen_at: string | null;
+  last_agent_name: string | null;
 }
 
 export interface DashboardResponse {
@@ -201,6 +298,8 @@ export interface SettingsResponse {
   cronEvening: string;
   cronSalvage: string;
   pushConfig: PushConfig;
+  externalAgentConfig: ExternalAgentConfig;
+  lanUrls: string[];
   apiToken: string;
   authRequired: boolean;
 }
@@ -212,4 +311,5 @@ export interface SettingsUpdatePayload {
   cronEvening?: string;
   cronSalvage?: string;
   pushConfig?: Partial<PushConfig>;
+  externalAgentConfig?: Partial<ExternalAgentConfig>;
 }

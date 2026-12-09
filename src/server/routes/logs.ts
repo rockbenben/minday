@@ -1,10 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import { isBearerAuthenticated, isWebAuthenticated } from '../auth.js';
-import type { AiJobQueue } from '../ai/queue.js';
-import { isAiConfigured, readAiMode } from '../ai/settings.js';
-import { getTimeContext } from '../time.js';
 import { DateStrSchema, type LogSource } from '../../shared/types.js';
+import { createLogEntry, searchLogsData } from '../agentService.js';
+import type { AiJobQueue } from '../ai/queue.js';
+import { isBearerAuthenticated, isWebAuthenticated } from '../auth.js';
+import type { EventHub } from '../events.js';
 
 const VALID_STATUSES = new Set(['pending', 'processed', 'skipped', 'failed']);
 
@@ -13,6 +13,7 @@ export function createLogRoutes(
   queue: AiJobQueue,
   env: NodeJS.ProcessEnv,
   tz?: string,
+  events?: EventHub,
 ): Hono {
   const app = new Hono();
 
@@ -34,28 +35,20 @@ export function createLogRoutes(
 
     const viaBearer = !isWebAuthenticated(c, db, env) && isBearerAuthenticated(c, db);
     const source: LogSource =
-      body.source === 'api' || viaBearer ? 'api' : 'web';
+      body.source === 'agent'
+        ? 'agent'
+        : body.source === 'api' || viaBearer
+          ? 'api'
+          : 'web';
 
-    const timeCtx = getTimeContext(tz);
-    const info = db
-      .prepare(
-        `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-         VALUES (?, ?, 'pending', NULL, NULL, ?)`,
-      )
-      .run(content, source, timeCtx.iso);
+    const log = createLogEntry(db, queue, {
+      content,
+      source,
+      tz,
+      events,
+    });
 
-    const id = Number(info.lastInsertRowid);
-    const row = db
-      .prepare(
-        'SELECT id, content, source, process_status, ai_summary, error_detail, created_at FROM raw_logs WHERE id = ?',
-      )
-      .get(id) as Record<string, unknown>;
-
-    if (readAiMode(db) === 'api' && isAiConfigured(db)) {
-      queue.scheduleReduce();
-    }
-
-    return c.json({ log: { ...row } }, 201);
+    return c.json({ log }, 201);
   });
 
   app.get('/', (c) => {
@@ -78,47 +71,16 @@ export function createLogRoutes(
       return c.json({ error: '无效的 status 筛选值' }, 400);
     }
 
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-
-    if (q) {
-      clauses.push(
-        "(instr(lower(content), lower(?)) > 0 OR instr(lower(coalesce(ai_summary, '')), lower(?)) > 0)",
-      );
-      params.push(q, q);
-    }
-    if (from) {
-      clauses.push('substr(created_at, 1, 10) >= ?');
-      params.push(from);
-    }
-    if (to) {
-      clauses.push('substr(created_at, 1, 10) <= ?');
-      params.push(to);
-    }
-    if (status) {
-      clauses.push('process_status = ?');
-      params.push(status);
-    }
-
-    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const totalRow = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs ${whereSql}`)
-      .get(...params) as { cnt: number };
-
-    const rows = db
-      .prepare(
-        `SELECT id, content, source, process_status, ai_summary, error_detail, created_at
-         FROM raw_logs
-         ${whereSql}
-         ORDER BY id DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(...params, limit, offset) as Array<Record<string, unknown>>;
-
-    return c.json({
-      logs: rows.map((r) => ({ ...r })),
-      total: totalRow.cnt,
-    });
+    return c.json(
+      searchLogsData(db, {
+        q,
+        from,
+        to,
+        status,
+        limit,
+        offset,
+      }),
+    );
   });
 
   return app;

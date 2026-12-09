@@ -8,6 +8,7 @@ const SOURCE_BADGE: Record<LogSource, { text: string; color: string }> = {
   web: { text: 'Web', color: 'blue' },
   api: { text: 'API', color: 'purple' },
   quick_action: { text: '快捷', color: 'default' },
+  agent: { text: 'Agent', color: 'cyan' },
 };
 
 const STATUS_BADGE: Record<LogProcessStatus, { text: string; color: string }> = {

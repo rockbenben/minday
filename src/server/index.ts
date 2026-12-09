@@ -1,11 +1,20 @@
 import { serve } from '@hono/node-server';
-import { createApp } from './app.js';
-import { assertProductionPassword } from './auth.js';
+import { dispatchExternalAgentWebhook, enqueueAgentJob } from './agentJobs.js';
 import { AiJobQueue } from './ai/queue.js';
 import { runReducerBatch } from './ai/reducer.js';
 import { isAiConfigured, readAiMode } from './ai/settings.js';
+import { createApp } from './app.js';
+import { assertProductionPassword } from './auth.js';
 import { CronManager } from './cron.js';
-import { ensureBootstrapSettings, openDb, resolveDbPath } from './db.js';
+import {
+  assertDataDirWritable,
+  ensureBootstrapSettings,
+  openDb,
+  resolveDbPath,
+} from './db.js';
+import { EventHub } from './events.js';
+import { detectLanUrls, resolvePublicBaseUrl } from './network.js';
+import { getTimeContext } from './time.js';
 
 function main(): void {
   try {
@@ -17,19 +26,61 @@ function main(): void {
 
   const tz = process.env.TZ?.trim() || 'Asia/Shanghai';
   const port = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
+  const hostname = process.env.HOST?.trim() || '0.0.0.0';
   const dbPath = resolveDbPath(process.env.DATA_DIR);
+
+  try {
+    assertDataDirWritable(dbPath);
+  } catch (err) {
+    console.error(`[startup] ${(err as Error).message}`);
+    process.exit(1);
+  }
+
   const db = openDb(dbPath);
   ensureBootstrapSettings(db, process.env);
 
+  const events = new EventHub();
   const queue = new AiJobQueue();
+
   queue.setReduceHandler(async () => {
     await runReducerBatch(db, {
       tz,
       onMorePending: () => queue.scheduleReduce(),
     });
+    events.emit('logs');
+    events.emit('dashboard');
   });
 
-  const cron = new CronManager(db, queue, tz);
+  queue.setExternalNotifyHandler(async () => {
+    if (readAiMode(db) !== 'external') return;
+    const pendingRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+      )
+      .get() as { cnt: number } | undefined;
+    const pendingCount = Number(pendingRow?.cnt ?? 0);
+    if (pendingCount === 0) return;
+
+    const timeCtx = getTimeContext(tz);
+    const { job } = enqueueAgentJob(db, {
+      jobType: 'reduce',
+      triggerSource: 'capture',
+      nowIso: timeCtx.iso,
+      dedupePending: true,
+    });
+    events.emit('jobs', { jobId: job.id, jobType: 'reduce' });
+    events.emit('dashboard');
+
+    await dispatchExternalAgentWebhook(db, {
+      event: 'logs.pending',
+      job,
+      pendingLogsCount: pendingCount,
+      publicUrl: resolvePublicBaseUrl(db, process.env),
+      nowIso: timeCtx.iso,
+    });
+  });
+
+  const cron = new CronManager(db, queue, tz, { events, env: process.env });
   cron.reload();
 
   if (readAiMode(db) === 'api' && isAiConfigured(db)) {
@@ -41,11 +92,15 @@ function main(): void {
     }
   }
 
-  const app = createApp({ db, queue, cron, env: process.env, tz });
-  const server = serve({ fetch: app.fetch, port }, (info) => {
+  const app = createApp({ db, queue, cron, events, env: process.env, tz });
+  const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
+    const lanUrls = detectLanUrls(info.port);
     console.log(
-      `[server] listening on http://0.0.0.0:${info.port} (db=${dbPath}, tz=${tz})`,
+      `[server] listening on http://${hostname}:${info.port} (db=${dbPath}, tz=${tz}, mode=${readAiMode(db)})`,
     );
+    if (lanUrls.length > 0) {
+      console.log(`[server] LAN URLs: ${lanUrls.join(', ')}`);
+    }
   });
 
   let shuttingDown = false;

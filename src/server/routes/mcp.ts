@@ -1,0 +1,589 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { Hono } from 'hono';
+import {
+  AgentPatchPayloadSchema,
+  AgentReviewPayloadSchema,
+  AgentSafeSettingsUpdateSchema,
+  DateStrSchema,
+  TaskActionSchema,
+} from '../../shared/types.js';
+import {
+  claimAgentJob,
+  completeAgentJob,
+  listOpenAgentJobs,
+  touchAgentSeen,
+} from '../agentJobs.js';
+import {
+  applyAgentPatch,
+  buildAgentGuideMarkdown,
+  createLogEntry,
+  executeTaskAction,
+  getAgentContextData,
+  getSafeAgentSettings,
+  publishAgentReview,
+  searchLogsData,
+  updateSafeAgentSettings,
+} from '../agentService.js';
+import type { AiJobQueue } from '../ai/queue.js';
+import { readAiMode } from '../ai/settings.js';
+import type { CronManager } from '../cron.js';
+import type { EventHub } from '../events.js';
+import { resolvePublicBaseUrl } from '../network.js';
+import { getTimeContext } from '../time.js';
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+interface McpToolDef {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+const MCP_TOOLS: McpToolDef[] = [
+  {
+    name: 'minday_get_guide',
+    description: 'Read minday external agent protocol, Patch Ops schema, and anti-anxiety / SILENT rules.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'minday_get_jobs',
+    description: 'Check pending capture log count and queued external agent jobs (reduce/morning/evening/salvage/summary).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'minday_claim_job',
+    description: 'Claim a pending agent job with a lease to avoid duplicate work across agents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'integer', description: 'Job ID to claim' },
+        agent_name: { type: 'string', description: 'Caller agent name' },
+        lease_seconds: { type: 'integer', description: 'Lease duration (30-3600s, default 300)' },
+      },
+      required: ['job_id'],
+    },
+  },
+  {
+    name: 'minday_complete_job',
+    description: 'Mark a claimed or pending agent job as done.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'integer', description: 'Job ID to complete' },
+      },
+      required: ['job_id'],
+    },
+  },
+  {
+    name: 'minday_get_context',
+    description: 'Get pending logs (with per-log date anchors), open/closed tasks, zombie candidates, memories, recent reviews, and schedule.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'Optional YYYY-MM-DD start date filter for logs' },
+        to: { type: 'string', description: 'Optional YYYY-MM-DD end date filter for logs' },
+        log_limit: { type: 'integer', description: 'Max logs returned (1-200, default 50)' },
+        include_archived: { type: 'boolean', description: 'Include up to 100 closed tasks' },
+      },
+    },
+  },
+  {
+    name: 'minday_add_log',
+    description: 'Append a new natural-language raw log entry to minday.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: 'Raw natural language note or task capture (1-10000 chars)' },
+      },
+      required: ['content'],
+    },
+  },
+  {
+    name: 'minday_search_logs',
+    description: 'Search or paginate the immutable raw_logs stream.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: 'Keyword filter on content or AI summary' },
+        from: { type: 'string', description: 'YYYY-MM-DD start date' },
+        to: { type: 'string', description: 'YYYY-MM-DD end date' },
+        status: { type: 'string', enum: ['pending', 'processed', 'skipped', 'failed'] },
+        limit: { type: 'integer', description: 'Max rows (1-200)' },
+        offset: { type: 'integer', description: 'Pagination offset' },
+      },
+    },
+  },
+  {
+    name: 'minday_apply_patch',
+    description: 'Atomically apply incremental Patch Ops (create/update/complete/drop/snooze/add_memory/archive_memory/noop), update daily focus/brief, and mark processed logs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ops: { type: 'array', description: 'Array of Patch Ops objects', items: { type: 'object' } },
+        processed_log_ids: { type: 'array', items: { type: 'integer' } },
+        daily_focus_ids: { type: 'array', items: { type: 'string' }, description: 'Up to 3 active task IDs; [] clears focus' },
+        daily_brief: { type: 'string', description: 'Short daily brief <=45 chars' },
+        job_id: { type: 'integer', description: 'Optional agent job ID to mark done' },
+        agent_name: { type: 'string' },
+      },
+      required: ['ops'],
+    },
+  },
+  {
+    name: 'minday_publish_review',
+    description: 'Publish a proactive review (morning/evening/salvage/summary) or silent marker to the Web banner and optional push hooks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        review_type: { type: 'string', enum: ['morning', 'evening', 'salvage', 'summary'] },
+        silent: { type: 'boolean' },
+        message: { type: 'string' },
+        daily_brief: { type: 'string' },
+        focus_ids: { type: 'array', items: { type: 'string' } },
+        zombies: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              task_id: { type: 'string' },
+              reason: { type: 'string' },
+            },
+            required: ['task_id', 'reason'],
+          },
+        },
+        notify: { type: 'boolean' },
+        job_id: { type: 'integer' },
+        agent_name: { type: 'string' },
+      },
+      required: ['silent', 'message'],
+    },
+  },
+  {
+    name: 'minday_task_action',
+    description: 'Execute a deterministic dual-write task action (complete, snooze_3d, snooze_7d, drop, ignore, restore).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: 'Task ID e.g. t_101' },
+        action: { type: 'string', enum: ['complete', 'snooze_3d', 'snooze_7d', 'drop', 'ignore', 'restore'] },
+      },
+      required: ['task_id', 'action'],
+    },
+  },
+  {
+    name: 'minday_mark_review_read',
+    description: 'Mark a published review banner as read.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        review_id: { type: 'integer' },
+      },
+      required: ['review_id'],
+    },
+  },
+  {
+    name: 'minday_get_settings',
+    description: 'Read non-secret minday settings (aiMode, cron expressions, publicUrl).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'minday_update_settings',
+    description: 'Update non-secret minday settings (aiMode, cronMorning, cronEvening, cronSalvage, publicUrl).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        aiMode: { type: 'string', enum: ['api', 'external'] },
+        cronMorning: { type: 'string' },
+        cronEvening: { type: 'string' },
+        cronSalvage: { type: 'string' },
+        publicUrl: { type: 'string' },
+      },
+    },
+  },
+];
+
+function jsonRpcResult(id: string | number | null, result: unknown) {
+  return { jsonrpc: '2.0', id, result };
+}
+
+function jsonRpcError(id: string | number | null, code: number, message: string) {
+  return { jsonrpc: '2.0', id, error: { code, message } };
+}
+
+function toolOk(data: unknown) {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: typeof data === 'string' ? data : JSON.stringify(data, null, 2),
+      },
+    ],
+  };
+}
+
+function toolErr(message: string) {
+  return {
+    isError: true,
+    content: [{ type: 'text', text: message }],
+  };
+}
+
+function requestOrigin(urlStr: string): string | undefined {
+  try {
+    return new URL(urlStr).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+export function createMcpRoutes(
+  db: DatabaseSync,
+  queue: AiJobQueue,
+  cron: CronManager,
+  opts: {
+    tz?: string;
+    env?: NodeJS.ProcessEnv;
+    fetchFn?: typeof fetch;
+    events?: EventHub;
+  } = {},
+): Hono {
+  const env = opts.env ?? process.env;
+  const app = new Hono();
+
+  const handleCallTool = async (
+    name: string,
+    args: Record<string, unknown>,
+    reqUrl: string,
+    headerAgentName?: string,
+  ) => {
+    const timeCtx = getTimeContext(opts.tz);
+    const agentName =
+      (typeof args.agent_name === 'string' && args.agent_name.trim()) ||
+      headerAgentName ||
+      'mcp-client';
+    touchAgentSeen(db, timeCtx.iso, agentName);
+
+    switch (name) {
+      case 'minday_get_guide': {
+        const baseUrl = resolvePublicBaseUrl(db, env, requestOrigin(reqUrl));
+        return toolOk(buildAgentGuideMarkdown(baseUrl));
+      }
+
+      case 'minday_get_jobs': {
+        const pendingRow = db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+          )
+          .get() as { cnt: number } | undefined;
+        return toolOk({
+          ai_mode: readAiMode(db),
+          pending_logs_count: Number(pendingRow?.cnt ?? 0),
+          jobs: listOpenAgentJobs(db, timeCtx.iso),
+          time: { tz: timeCtx.tz, today: timeCtx.date, iso: timeCtx.iso },
+        });
+      }
+
+      case 'minday_claim_job': {
+        const jobId = Number(args.job_id);
+        if (!Number.isInteger(jobId)) return toolErr('job_id 必须是整数');
+        const leaseSec = typeof args.lease_seconds === 'number' ? args.lease_seconds : 300;
+        const claimed = claimAgentJob(db, jobId, agentName, leaseSec, timeCtx.iso);
+        if (!claimed.ok) {
+          return toolErr(
+            claimed.reason === 'not_found'
+              ? `作业 #${jobId} 不存在`
+              : `作业 #${jobId} 已被占用或已完成`,
+          );
+        }
+        opts.events?.emit('jobs', { jobId });
+        opts.events?.emit('dashboard');
+        return toolOk({ ok: true, job: claimed.job });
+      }
+
+      case 'minday_complete_job': {
+        const jobId = Number(args.job_id);
+        if (!Number.isInteger(jobId)) return toolErr('job_id 必须是整数');
+        const job = completeAgentJob(db, jobId, timeCtx.iso);
+        if (!job) return toolErr(`作业 #${jobId} 不存在`);
+        opts.events?.emit('jobs', { jobId });
+        opts.events?.emit('dashboard');
+        return toolOk({ ok: true, job });
+      }
+
+      case 'minday_get_context': {
+        const from = typeof args.from === 'string' ? args.from.trim() : undefined;
+        const to = typeof args.to === 'string' ? args.to.trim() : undefined;
+        if (from && !DateStrSchema.safeParse(from).success) {
+          return toolErr('from 必须是 YYYY-MM-DD 格式');
+        }
+        if (to && !DateStrSchema.safeParse(to).success) {
+          return toolErr('to 必须是 YYYY-MM-DD 格式');
+        }
+        const logLimit = typeof args.log_limit === 'number' ? args.log_limit : 50;
+        const includeArchived = Boolean(args.include_archived);
+        return toolOk(
+          getAgentContextData(db, {
+            tz: opts.tz,
+            from: from || undefined,
+            to: to || undefined,
+            logLimit,
+            includeArchived,
+          }),
+        );
+      }
+
+      case 'minday_add_log': {
+        const content = typeof args.content === 'string' ? args.content.trim() : '';
+        if (!content) return toolErr('content 不能为空');
+        if (content.length > 10_000) return toolErr('单条记录不能超过 10,000 字符');
+        const log = createLogEntry(db, queue, {
+          content,
+          source: 'agent',
+          tz: opts.tz,
+          events: opts.events,
+        });
+        return toolOk({ ok: true, log });
+      }
+
+      case 'minday_search_logs': {
+        const from = typeof args.from === 'string' ? args.from.trim() : undefined;
+        const to = typeof args.to === 'string' ? args.to.trim() : undefined;
+        if (from && !DateStrSchema.safeParse(from).success) {
+          return toolErr('from 必须是 YYYY-MM-DD 格式');
+        }
+        if (to && !DateStrSchema.safeParse(to).success) {
+          return toolErr('to 必须是 YYYY-MM-DD 格式');
+        }
+        const res = searchLogsData(db, {
+          q: typeof args.q === 'string' ? args.q : undefined,
+          from,
+          to,
+          status: typeof args.status === 'string' ? args.status : undefined,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+          offset: typeof args.offset === 'number' ? args.offset : undefined,
+        });
+        return toolOk(res);
+      }
+
+      case 'minday_apply_patch': {
+        const parsed = AgentPatchPayloadSchema.safeParse(args);
+        if (!parsed.success) {
+          const detail = parsed.error.issues
+            .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
+            .join('; ');
+          return toolErr(`Patch 校验失败：${detail}`);
+        }
+        const res = await applyAgentPatch(db, queue, parsed.data, {
+          tz: opts.tz,
+          events: opts.events,
+          agentName,
+        });
+        return toolOk({ ok: true, ...res });
+      }
+
+      case 'minday_publish_review': {
+        const parsed = AgentReviewPayloadSchema.safeParse(args);
+        if (!parsed.success) {
+          const detail = parsed.error.issues
+            .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
+            .join('; ');
+          return toolErr(`Review 校验失败：${detail}`);
+        }
+        const res = await publishAgentReview(db, queue, parsed.data, {
+          tz: opts.tz,
+          fetchFn: opts.fetchFn,
+          events: opts.events,
+          agentName,
+        });
+        return toolOk({
+          ok: true,
+          silent: res.silent,
+          review: res.review,
+          ...(res.pushErrors.length > 0 ? { pushErrors: res.pushErrors } : {}),
+        });
+      }
+
+      case 'minday_task_action': {
+        const taskId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
+        if (!taskId) return toolErr('task_id 不能为空');
+        const actionParsed = TaskActionSchema.safeParse(args.action);
+        if (!actionParsed.success) return toolErr('不支持的任务动作');
+        const res = executeTaskAction(db, taskId, actionParsed.data, {
+          tz: opts.tz,
+          events: opts.events,
+        });
+        if (!res) return toolErr(`任务 ${taskId} 不存在`);
+        return toolOk({ ok: true, ...res });
+      }
+
+      case 'minday_mark_review_read': {
+        const reviewId = Number(args.review_id);
+        if (!Number.isInteger(reviewId)) return toolErr('review_id 必须是整数');
+        const info = db
+          .prepare('UPDATE reviews SET read_at = COALESCE(read_at, ?) WHERE id = ?')
+          .run(timeCtx.iso, reviewId);
+        if (Number(info.changes ?? 0) === 0) return toolErr(`简报 #${reviewId} 不存在`);
+        opts.events?.emit('reviews');
+        opts.events?.emit('dashboard');
+        return toolOk({ ok: true });
+      }
+
+      case 'minday_get_settings': {
+        return toolOk(getSafeAgentSettings(db, env, opts.tz));
+      }
+
+      case 'minday_update_settings': {
+        const parsed = AgentSafeSettingsUpdateSchema.safeParse(args);
+        if (!parsed.success) {
+          const detail = parsed.error.issues
+            .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
+            .join('; ');
+          return toolErr(`设置校验失败：${detail}`);
+        }
+        try {
+          const updated = updateSafeAgentSettings(
+            db,
+            queue,
+            cron,
+            env,
+            opts.tz,
+            parsed.data,
+            { events: opts.events, agentName },
+          );
+          return toolOk({ ok: true, ...updated });
+        } catch (err) {
+          return toolErr((err as Error).message);
+        }
+      }
+
+      default:
+        return null;
+    }
+  };
+
+  const handleSingleRpc = async (
+    req: JsonRpcRequest,
+    reqUrl: string,
+    headerAgentName?: string,
+  ): Promise<Record<string, unknown> | null> => {
+    const id = req.id !== undefined ? req.id : null;
+    const method = req.method;
+
+    if (!method || typeof method !== 'string') {
+      return jsonRpcError(id, -32600, 'Invalid Request');
+    }
+
+    if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+      return null;
+    }
+
+    if (method === 'initialize') {
+      const clientVersion =
+        typeof req.params?.protocolVersion === 'string'
+          ? req.params.protocolVersion
+          : '2025-03-26';
+      const protocolVersion =
+        clientVersion === '2024-11-05' || clientVersion === '2025-03-26'
+          ? clientVersion
+          : '2025-03-26';
+      return jsonRpcResult(id, {
+        protocolVersion,
+        capabilities: {
+          tools: {},
+        },
+        serverInfo: {
+          name: 'minday',
+          version: '1.0.0',
+        },
+      });
+    }
+
+    if (method === 'ping') {
+      return jsonRpcResult(id, {});
+    }
+
+    if (method === 'tools/list') {
+      return jsonRpcResult(id, { tools: MCP_TOOLS });
+    }
+
+    if (method === 'tools/call') {
+      const toolName = typeof req.params?.name === 'string' ? req.params.name : '';
+      const toolArgs =
+        req.params?.arguments && typeof req.params.arguments === 'object'
+          ? (req.params.arguments as Record<string, unknown>)
+          : {};
+      if (!toolName) {
+        return jsonRpcError(id, -32602, 'Missing tool name');
+      }
+      const res = await handleCallTool(toolName, toolArgs, reqUrl, headerAgentName);
+      if (!res) {
+        return jsonRpcError(id, -32601, `Unknown tool: ${toolName}`);
+      }
+      return jsonRpcResult(id, res);
+    }
+
+    if (req.id === undefined) {
+      return null;
+    }
+    return jsonRpcError(id, -32601, `Method not found: ${method}`);
+  };
+
+  app.get('/', (c) => {
+    return c.json({
+      name: 'minday',
+      protocol: 'mcp-streamable-http',
+      tools: MCP_TOOLS.map((t) => t.name),
+    });
+  });
+
+  app.delete('/', (c) => {
+    return c.json({ ok: true });
+  });
+
+  app.post('/', async (c) => {
+    let payload: unknown;
+    try {
+      payload = await c.req.json();
+    } catch {
+      return c.json(jsonRpcError(null, -32700, 'Parse error'), 400);
+    }
+
+    const headerAgentName = c.req.header('x-agent-name')?.trim();
+
+    if (Array.isArray(payload)) {
+      if (payload.length === 0) {
+        return c.json(jsonRpcError(null, -32600, 'Invalid Request'), 400);
+      }
+      const responses: Array<Record<string, unknown>> = [];
+      for (const item of payload) {
+        if (!item || typeof item !== 'object') {
+          responses.push(jsonRpcError(null, -32600, 'Invalid Request'));
+          continue;
+        }
+        const r = await handleSingleRpc(item as JsonRpcRequest, c.req.url, headerAgentName);
+        if (r) responses.push(r);
+      }
+      if (responses.length === 0) {
+        return c.body(null, 202);
+      }
+      return c.json(responses);
+    }
+
+    if (!payload || typeof payload !== 'object') {
+      return c.json(jsonRpcError(null, -32600, 'Invalid Request'), 400);
+    }
+
+    const resp = await handleSingleRpc(payload as JsonRpcRequest, c.req.url, headerAgentName);
+    if (!resp) {
+      return c.body(null, 202);
+    }
+    return c.json(resp);
+  });
+
+  return app;
+}

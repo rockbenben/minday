@@ -2,11 +2,22 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   createDefaultAiConfigStore,
   findCatalogProviderByUrl,
-  isLocalHostUrl,
+  isPrivateOrLocalUrl,
   reconcileThinking,
 } from '../../shared/aiCatalog.js';
-import type { AiConfigStore, AiEndpoint, AiMode, PushConfig } from '../../shared/types.js';
-import { DEFAULT_PUSH_CONFIG, getSetting, setSetting } from '../db.js';
+import type {
+  AiConfigStore,
+  AiEndpoint,
+  AiMode,
+  ExternalAgentConfig,
+  PushConfig,
+} from '../../shared/types.js';
+import {
+  DEFAULT_EXTERNAL_AGENT_CONFIG,
+  DEFAULT_PUSH_CONFIG,
+  getSetting,
+  setSetting,
+} from '../db.js';
 
 export function maskKey(key: string): string {
   if (!key) return '';
@@ -50,7 +61,7 @@ export function configProblem(endpoint: AiEndpoint | undefined): string | null {
   if (!endpoint.model.trim()) return '模型名还没填';
 
   const provider = findCatalogProviderByUrl(endpoint.baseUrl, endpoint.protocol);
-  const keyOptional = Boolean(provider?.keyOptional) || isLocalHostUrl(endpoint.baseUrl);
+  const keyOptional = Boolean(provider?.keyOptional) || isPrivateOrLocalUrl(endpoint.baseUrl);
   const key = endpoint.apiKey.trim();
 
   if (!keyOptional && !key) {
@@ -201,4 +212,56 @@ export function mergePushConfig(incoming: Partial<PushConfig>, stored: PushConfi
 
 export function savePushConfig(db: DatabaseSync, cfg: PushConfig): void {
   setSetting(db, 'push_config', JSON.stringify(cfg));
+}
+
+export function readExternalAgentConfig(db: DatabaseSync): ExternalAgentConfig {
+  const raw = getSetting(db, 'external_agent_config');
+  if (!raw) return { ...DEFAULT_EXTERNAL_AGENT_CONFIG };
+  try {
+    const parsed = JSON.parse(raw) as Partial<ExternalAgentConfig>;
+    return {
+      webhookUrl: typeof parsed.webhookUrl === 'string' ? parsed.webhookUrl : '',
+      webhookSecret: typeof parsed.webhookSecret === 'string' ? parsed.webhookSecret : '',
+      publicUrl: typeof parsed.publicUrl === 'string' ? parsed.publicUrl : '',
+    };
+  } catch {
+    return { ...DEFAULT_EXTERNAL_AGENT_CONFIG };
+  }
+}
+
+export function maskExternalAgentConfigForClient(cfg: ExternalAgentConfig): ExternalAgentConfig {
+  return {
+    ...cfg,
+    webhookSecret: maskKey(cfg.webhookSecret),
+  };
+}
+
+export function mergeExternalAgentConfig(
+  incoming: Partial<ExternalAgentConfig>,
+  stored: ExternalAgentConfig,
+): ExternalAgentConfig {
+  const webhookUrl =
+    typeof incoming.webhookUrl === 'string' ? incoming.webhookUrl.trim() : stored.webhookUrl;
+  const sameWebhookOrigin =
+    Boolean(stored.webhookUrl) &&
+    originOf(webhookUrl) !== '' &&
+    originOf(webhookUrl) === originOf(stored.webhookUrl);
+  const publicUrl =
+    typeof incoming.publicUrl === 'string'
+      ? incoming.publicUrl.trim().replace(/\/+$/, '')
+      : stored.publicUrl;
+
+  return {
+    webhookUrl,
+    webhookSecret: resolveSecretInput(
+      incoming.webhookSecret,
+      stored.webhookSecret,
+      sameWebhookOrigin || webhookUrl === stored.webhookUrl,
+    ),
+    publicUrl,
+  };
+}
+
+export function saveExternalAgentConfig(db: DatabaseSync, cfg: ExternalAgentConfig): void {
+  setSetting(db, 'external_agent_config', JSON.stringify(cfg));
 }

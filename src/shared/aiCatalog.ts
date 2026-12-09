@@ -47,6 +47,35 @@ export function isLocalHostUrl(url: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost|host\.docker\.internal)([:/]|$)/i.test(url.trim());
 }
 
+export function isPrivateOrLocalUrl(url: string): boolean {
+  if (isLocalHostUrl(url)) return true;
+  let hostname = '';
+  try {
+    hostname = new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!hostname) return false;
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    hostname = hostname.slice(1, -1);
+  }
+  if (hostname === '::1' || hostname.startsWith('fc') || hostname.startsWith('fd') || hostname.startsWith('fe80:')) {
+    return true;
+  }
+  if (/\.(local|lan|home\.arpa|internal)$/i.test(hostname)) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (!m) return false;
+  const [a, b, c, d] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 10 || a === 127) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
 export function isLoopbackUrl(url: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost)([:/]|$)/i.test(url.trim());
 }

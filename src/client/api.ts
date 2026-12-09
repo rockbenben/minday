@@ -1,4 +1,5 @@
 import type {
+  AgentJobItem,
   AiEndpoint,
   DashboardResponse,
   RawLogItem,
@@ -90,7 +91,10 @@ export const api = {
       body: JSON.stringify({ action }),
     }),
 
-  syncNow: () => request<{ ok: boolean }>('/api/sync', { method: 'POST' }),
+  syncNow: () =>
+    request<{ ok: boolean; mode?: string; dispatched?: boolean; job?: AgentJobItem }>('/api/sync', {
+      method: 'POST',
+    }),
 
   getReviews: (limit = 20) => request<{ reviews: ReviewItem[] }>(`/api/reviews?limit=${limit}`),
   markReviewRead: (id: number) =>
@@ -103,6 +107,8 @@ export const api = {
       review: ReviewItem | null;
       previewMessage?: string;
       pushErrors?: string[];
+      dispatched?: boolean;
+      job?: AgentJobItem;
     }>('/api/reviews/trigger', {
       method: 'POST',
       body: JSON.stringify({ type, dry_run: dryRun }),

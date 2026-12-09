@@ -2,6 +2,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { dispatchExternalAgentWebhook, enqueueAgentJob } from './agentJobs.js';
 import {
   LoginRateLimiter,
   createCaptureAuthMiddleware,
@@ -9,12 +11,15 @@ import {
 } from './auth.js';
 import type { AiJobQueue } from './ai/queue.js';
 import type { LlmCaller } from './ai/reducer.js';
-import { configProblem, getActiveAiEndpoint } from './ai/settings.js';
+import { configProblem, getActiveAiEndpoint, readAiMode } from './ai/settings.js';
 import type { CronManager } from './cron.js';
+import { EventHub } from './events.js';
+import { resolvePublicBaseUrl } from './network.js';
 import { createAgentRoutes } from './routes/agent.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
 import { createLogRoutes } from './routes/logs.js';
+import { createMcpRoutes } from './routes/mcp.js';
 import { createReviewRoutes } from './routes/reviews.js';
 import { createSettingsRoutes } from './routes/settings.js';
 import { createTaskRoutes } from './routes/tasks.js';
@@ -24,6 +29,7 @@ export interface AppDependencies {
   db: DatabaseSync;
   queue: AiJobQueue;
   cron: CronManager;
+  events?: EventHub;
   env?: NodeJS.ProcessEnv;
   tz?: string;
   llmCaller?: LlmCaller;
@@ -44,7 +50,26 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-function serveStaticFile(rootDir: string, reqPath: string): { body: Buffer; type: string; cache: string } | null {
+const BEARER_CORS_PREFIXES = [
+  '/api/agent',
+  '/api/mcp',
+  '/api/logs',
+  '/api/tasks',
+  '/api/dashboard',
+  '/api/reviews',
+  '/api/events',
+];
+
+function isBearerCorsPath(path: string): boolean {
+  return BEARER_CORS_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}
+
+function serveStaticFile(
+  rootDir: string,
+  reqPath: string,
+): { body: Buffer; type: string; cache: string } | null {
   const safePath = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
   const fullPath = resolve(rootDir, safePath);
   if (fullPath !== rootDir && !fullPath.startsWith(rootDir + sep)) {
@@ -70,11 +95,51 @@ function serveStaticFile(rootDir: string, reqPath: string): { body: Buffer; type
 export function createApp(deps: AppDependencies): Hono {
   const env = deps.env ?? process.env;
   const tz = deps.tz ?? env.TZ;
+  const events = deps.events ?? new EventHub();
   const app = new Hono();
   const limiter = new LoginRateLimiter();
 
   const requireWebAuth = createWebAuthMiddleware(deps.db, env);
   const requireCaptureAuth = createCaptureAuthMiddleware(deps.db, env);
+
+  const allowedOrigins = (env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  app.use('/api/*', async (c, next) => {
+    const origin = c.req.header('origin')?.trim();
+    const path = c.req.path;
+    const isPreflight = c.req.method === 'OPTIONS';
+    const hasBearer = /^Bearer\s+/i.test(c.req.header('authorization')?.trim() ?? '');
+
+    if (origin) {
+      const explicitAllow =
+        allowedOrigins.includes(origin) || allowedOrigins.includes('*');
+      if (explicitAllow) {
+        c.header('Access-Control-Allow-Origin', allowedOrigins.includes('*') ? '*' : origin);
+        if (!allowedOrigins.includes('*')) {
+          c.header('Access-Control-Allow-Credentials', 'true');
+          c.header('Vary', 'Origin');
+        }
+        c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+        c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Agent-Name');
+        c.header('Access-Control-Max-Age', '86400');
+      } else if (isBearerCorsPath(path) && (isPreflight || hasBearer)) {
+        // Bearer-only cross-origin access without cookies/credentials
+        c.header('Access-Control-Allow-Origin', '*');
+        c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+        c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Agent-Name');
+        c.header('Access-Control-Max-Age', '86400');
+      }
+    }
+
+    if (isPreflight) {
+      return c.body(null, 204);
+    }
+
+    await next();
+  });
 
   app.get('/api/health', (c) => {
     return c.json({ ok: true, time: getTimeContext(tz).iso });
@@ -82,7 +147,7 @@ export function createApp(deps: AppDependencies): Hono {
 
   app.route('/api/auth', createAuthRoutes(deps.db, env, limiter));
 
-  const logRoutes = createLogRoutes(deps.db, deps.queue, env, tz);
+  const logRoutes = createLogRoutes(deps.db, deps.queue, env, tz, events);
   app.use('/api/logs', requireCaptureAuth);
   app.route('/api/logs', logRoutes);
 
@@ -90,20 +155,68 @@ export function createApp(deps: AppDependencies): Hono {
   app.route('/api/dashboard', createDashboardRoutes(deps.db, deps.queue, tz));
 
   app.use('/api/tasks/*', requireCaptureAuth);
-  app.route('/api/tasks', createTaskRoutes(deps.db, tz));
+  app.route('/api/tasks', createTaskRoutes(deps.db, tz, events));
 
   app.use('/api/agent/*', requireCaptureAuth);
   app.use('/api/agent', requireCaptureAuth);
   app.route(
     '/api/agent',
-    createAgentRoutes(deps.db, deps.queue, { tz, fetchFn: deps.fetchFn }),
+    createAgentRoutes(deps.db, deps.queue, deps.cron, {
+      tz,
+      env,
+      fetchFn: deps.fetchFn,
+      events,
+    }),
   );
 
+  app.use('/api/mcp', requireCaptureAuth);
+  app.use('/api/mcp/*', requireCaptureAuth);
+  app.route(
+    '/api/mcp',
+    createMcpRoutes(deps.db, deps.queue, deps.cron, {
+      tz,
+      env,
+      fetchFn: deps.fetchFn,
+      events,
+    }),
+  );
+
+  app.get('/api/events', requireCaptureAuth, (c) => {
+    return streamSSE(c, async (stream) => {
+      await stream.writeSSE({
+        event: 'connected',
+        data: JSON.stringify({ time: getTimeContext(tz).iso }),
+      });
+
+      await new Promise<void>((resolve) => {
+        const unsub = events.subscribe((evt) => {
+          void stream
+            .writeSSE({
+              event: evt.type,
+              id: String(evt.id),
+              data: JSON.stringify(evt),
+            })
+            .catch(() => {
+              // Ignore closed stream writes
+            });
+        });
+
+        const pingTimer = setInterval(() => {
+          void stream.writeSSE({ event: 'ping', data: '' }).catch(() => {
+            // Ignore closed stream writes
+          });
+        }, 25_000);
+
+        stream.onAbort(() => {
+          clearInterval(pingTimer);
+          unsub();
+          resolve();
+        });
+      });
+    });
+  });
+
   app.post('/api/sync', requireWebAuth, async (c) => {
-    const problem = configProblem(getActiveAiEndpoint(deps.db));
-    if (problem) {
-      return c.json({ error: problem }, 400);
-    }
     deps.db
       .prepare(
         `UPDATE raw_logs
@@ -112,7 +225,50 @@ export function createApp(deps: AppDependencies): Hono {
          WHERE process_status = 'failed'`,
       )
       .run();
+
+    if (readAiMode(deps.db) === 'external') {
+      const timeCtx = getTimeContext(tz);
+      const { job } = enqueueAgentJob(deps.db, {
+        jobType: 'reduce',
+        triggerSource: 'manual',
+        nowIso: timeCtx.iso,
+        dedupePending: true,
+      });
+      const pendingRow = deps.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+        )
+        .get() as { cnt: number } | undefined;
+      let origin: string | undefined;
+      try {
+        origin = new URL(c.req.url).origin;
+      } catch {
+        origin = undefined;
+      }
+      await dispatchExternalAgentWebhook(
+        deps.db,
+        {
+          event: 'manual.reduce',
+          job,
+          pendingLogsCount: Number(pendingRow?.cnt ?? 0),
+          publicUrl: resolvePublicBaseUrl(deps.db, env, origin),
+          nowIso: timeCtx.iso,
+        },
+        { fetchFn: deps.fetchFn },
+      );
+      events.emit('jobs', { jobId: job.id, jobType: 'reduce' });
+      events.emit('dashboard');
+      return c.json({ ok: true, mode: 'external', dispatched: true, job });
+    }
+
+    const problem = configProblem(getActiveAiEndpoint(deps.db));
+    if (problem) {
+      return c.json({ error: problem }, 400);
+    }
+
     await deps.queue.triggerReduceNow();
+    events.emit('logs');
+    events.emit('dashboard');
     return c.json({ ok: true });
   });
 
@@ -127,8 +283,10 @@ export function createApp(deps: AppDependencies): Hono {
     '/api/reviews',
     createReviewRoutes(deps.db, deps.queue, {
       tz,
+      env,
       llmCaller: deps.llmCaller,
       fetchFn: deps.fetchFn,
+      events,
     }),
   );
 
@@ -138,6 +296,7 @@ export function createApp(deps: AppDependencies): Hono {
     '/api/settings',
     createSettingsRoutes(deps.db, deps.queue, deps.cron, env, {
       fetchFn: deps.fetchFn,
+      events,
     }),
   );
 

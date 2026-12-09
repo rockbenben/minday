@@ -11,45 +11,60 @@ import { isAuthRequired } from '../auth.js';
 import type { CronManager } from '../cron.js';
 import { validateCronExpr } from '../cron.js';
 import { getSetting, inTransaction, setSetting } from '../db.js';
+import type { EventHub } from '../events.js';
+import { detectLanUrls } from '../network.js';
 import { testAiConnection } from '../ai/protocols.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import {
   isAiConfigured,
   maskAiConfigForClient,
+  maskExternalAgentConfigForClient,
   maskPushConfigForClient,
   mergeAiConfig,
   mergeEndpoint,
+  mergeExternalAgentConfig,
   mergePushConfig,
   readAiConfig,
   readAiMode,
+  readExternalAgentConfig,
   readPushConfig,
   saveAiConfig,
   saveAiMode,
+  saveExternalAgentConfig,
   savePushConfig,
 } from '../ai/settings.js';
+
+function buildSettingsResponse(
+  db: DatabaseSync,
+  env: NodeJS.ProcessEnv,
+): SettingsResponse {
+  const port = Number.parseInt(env.PORT ?? '3000', 10) || 3000;
+  return {
+    inDocker: env.IN_DOCKER === '1',
+    aiMode: readAiMode(db),
+    aiConfig: maskAiConfigForClient(readAiConfig(db)),
+    cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
+    cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
+    cronSalvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
+    pushConfig: maskPushConfigForClient(readPushConfig(db)),
+    externalAgentConfig: maskExternalAgentConfigForClient(readExternalAgentConfig(db)),
+    lanUrls: detectLanUrls(port),
+    apiToken: getSetting(db, 'api_token') ?? '',
+    authRequired: isAuthRequired(env),
+  };
+}
 
 export function createSettingsRoutes(
   db: DatabaseSync,
   queue: AiJobQueue,
   cron: CronManager,
   env: NodeJS.ProcessEnv,
-  opts: { fetchFn?: typeof fetch } = {},
+  opts: { fetchFn?: typeof fetch; events?: EventHub } = {},
 ): Hono {
   const app = new Hono();
 
   app.get('/', (c) => {
-    const res: SettingsResponse = {
-      inDocker: env.IN_DOCKER === '1',
-      aiMode: readAiMode(db),
-      aiConfig: maskAiConfigForClient(readAiConfig(db)),
-      cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
-      cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
-      cronSalvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
-      pushConfig: maskPushConfigForClient(readPushConfig(db)),
-      apiToken: getSetting(db, 'api_token') ?? '',
-      authRequired: isAuthRequired(env),
-    };
-    return c.json(res);
+    return c.json(buildSettingsResponse(db, env));
   });
 
   app.put('/', async (c) => {
@@ -91,6 +106,12 @@ export function createSettingsRoutes(
         savePushConfig(db, mergedPush);
       }
 
+      if (body.externalAgentConfig && typeof body.externalAgentConfig === 'object') {
+        const storedExt = readExternalAgentConfig(db);
+        const mergedExt = mergeExternalAgentConfig(body.externalAgentConfig, storedExt);
+        saveExternalAgentConfig(db, mergedExt);
+      }
+
       for (const [key, expr] of cronPairs) {
         if (expr !== undefined) {
           setSetting(db, key, expr.trim());
@@ -98,6 +119,9 @@ export function createSettingsRoutes(
       }
     });
 
+    if (readAiMode(db) === 'external') {
+      queue.clearPendingTimers();
+    }
     cron.reload();
 
     if (readAiMode(db) === 'api' && isAiConfigured(db)) {
@@ -109,18 +133,9 @@ export function createSettingsRoutes(
       }
     }
 
-    const updated: SettingsResponse = {
-      inDocker: env.IN_DOCKER === '1',
-      aiMode: readAiMode(db),
-      aiConfig: maskAiConfigForClient(readAiConfig(db)),
-      cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
-      cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
-      cronSalvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
-      pushConfig: maskPushConfigForClient(readPushConfig(db)),
-      apiToken: getSetting(db, 'api_token') ?? '',
-      authRequired: isAuthRequired(env),
-    };
-    return c.json(updated);
+    opts.events?.emit('settings');
+    opts.events?.emit('dashboard');
+    return c.json(buildSettingsResponse(db, env));
   });
 
   app.post('/ai/test', async (c) => {

@@ -93,7 +93,29 @@ function Workbench() {
       }
     };
     document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
+
+    let es: EventSource | null = null;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void fetchDashboard();
+      }, 250);
+    };
+
+    if (typeof EventSource !== 'undefined') {
+      es = new EventSource('/api/events', { withCredentials: true });
+      for (const evtName of ['dashboard', 'logs', 'reviews', 'jobs', 'settings']) {
+        es.addEventListener(evtName, scheduleRefresh);
+      }
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (refreshTimer) clearTimeout(refreshTimer);
+      es?.close();
+    };
   }, [authState, fetchDashboard]);
 
   const handleSubmitLog = async (content: string) => {
@@ -103,7 +125,10 @@ function Workbench() {
 
   const handleSyncNow = async () => {
     try {
-      await api.syncNow();
+      const res = await api.syncNow();
+      if (res.dispatched) {
+        msgApi.success('已派发整理任务给外部 Agent');
+      }
       await fetchDashboard();
     } catch (err) {
       msgApi.error((err as Error).message);
@@ -162,6 +187,9 @@ function Workbench() {
     is_processing: false,
     ai_configured: true,
     ai_mode: 'api' as const,
+    pending_jobs_count: 0,
+    last_agent_seen_at: null,
+    last_agent_name: null,
   };
 
   const hasAnyTasks = Boolean(
@@ -242,6 +270,7 @@ function Workbench() {
 
       <ReviewDrawer
         open={reviewsOpen}
+        aiMode={syncState.ai_mode}
         onClose={() => setReviewsOpen(false)}
         onReviewGenerated={() => void fetchDashboard()}
       />

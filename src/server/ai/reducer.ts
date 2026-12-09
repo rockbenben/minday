@@ -1,7 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   ReducerResponseSchema,
+  type AgentPatchOp,
+  type AgentPatchPayload,
   type AiEndpoint,
+  type PatchOp,
   type ReducerResponse,
 } from '../../shared/types.js';
 import {
@@ -18,7 +21,7 @@ import {
   type CallLlmOptions,
   type ChatMessage,
 } from './protocols.js';
-import { configProblem, getActiveAiEndpoint } from './settings.js';
+import { configProblem, getActiveAiEndpoint, readAiMode } from './settings.js';
 
 interface PendingLogRow {
   id: number;
@@ -72,6 +75,9 @@ export async function runReducerBatch(
   db: DatabaseSync,
   opts: ReducerOptions = {},
 ): Promise<ReducerResult> {
+  if (readAiMode(db) === 'external') {
+    return { skipped: true, processed: 0, failed: 0 };
+  }
   const endpoint = getActiveAiEndpoint(db);
   if (configProblem(endpoint)) {
     return { skipped: true, processed: 0, failed: 0 };
@@ -242,14 +248,48 @@ async function callReducerWithRetry(
   throw new Error(`AI 返回结构化指令校验失败（已重试 1 次）：${lastReason}`);
 }
 
+export interface ApplyReducerOutcome {
+  processed_count: number;
+  applied_ops: number;
+  created_tasks: Array<{ op_index: number; id: string; title: string }>;
+  warnings: string[];
+}
+
+function describeDirectAgentOp(op: AgentPatchOp | PatchOp): string {
+  switch (op.op) {
+    case 'create':
+      return `[Agent 直操] 新建任务：${op.title}`;
+    case 'update':
+      return `[Agent 直操] 更新任务 ${op.task_id}${op.title ? `：${op.title}` : ''}`;
+    case 'complete':
+      return `[Agent 直操] 完成任务 ${op.task_id}`;
+    case 'drop':
+      return `[Agent 直操] 放弃任务 ${op.task_id}`;
+    case 'snooze':
+      return `[Agent 直操] 推迟任务 ${op.task_id} 至 ${op.snooze_until}`;
+    case 'add_memory':
+      return `[Agent 直操] 新增记忆：${op.content}`;
+    case 'archive_memory':
+      return `[Agent 直操] 归档记忆 #${op.memory_id}`;
+    case 'noop':
+      return `[Agent 直操] 纯记录归档`;
+  }
+}
+
 export function applyReducerResult(
   db: DatabaseSync,
   pendingLogs: PendingLogRow[],
-  result: ReducerResponse,
+  result: ReducerResponse | AgentPatchPayload,
   nowIso: string,
-): void {
+  opts: { allowDirectAgentOps?: boolean } = {},
+): ApplyReducerOutcome {
   const batchLogIds = new Set(pendingLogs.map((l) => l.id));
+  const auditLogsToSummarize: number[] = [];
   const summaryMap = new Map<number, string[]>();
+  const createdTasks: Array<{ op_index: number; id: string; title: string }> = [];
+  const warnings: string[] = [];
+  let appliedOps = 0;
+
   const addSummary = (logId: number, text: string) => {
     const list = summaryMap.get(logId) ?? [];
     list.push(text);
@@ -257,13 +297,38 @@ export function applyReducerResult(
   };
 
   inTransaction(db, () => {
-    for (const op of result.ops) {
-      if (!batchLogIds.has(op.source_log_id)) {
-        console.warn(`[reducer] 跳过不在当前批次的 source_log_id=${op.source_log_id}`);
+    const insertAgentAuditLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
+       VALUES (?, 'agent', 'processed', NULL, NULL, ?)`,
+    );
+
+    for (let opIndex = 0; opIndex < result.ops.length; opIndex++) {
+      const op = result.ops[opIndex]!;
+
+      if (op.source_log_id !== undefined && !batchLogIds.has(op.source_log_id)) {
+        const msg = `跳过不在当前批次的 source_log_id=${op.source_log_id}`;
+        console.warn(`[reducer] ${msg}`);
+        warnings.push(msg);
         continue;
       }
 
+      if (op.source_log_id === undefined && (!opts.allowDirectAgentOps || op.op === 'noop')) {
+        const msg = `ops[${opIndex}] (${op.op}) 缺少 source_log_id`;
+        console.warn(`[reducer] ${msg}`);
+        warnings.push(msg);
+        continue;
+      }
+
+      const materializeSourceLogId = (): number => {
+        if (op.source_log_id !== undefined) return op.source_log_id;
+        const auditRes = insertAgentAuditLog.run(describeDirectAgentOp(op), nowIso);
+        const id = Number(auditRes.lastInsertRowid);
+        auditLogsToSummarize.push(id);
+        return id;
+      };
+
       if (op.op === 'create') {
+        const sourceLogId = materializeSourceLogId();
         const id = allocateTaskId(db);
         db.prepare(
           `INSERT INTO tasks (
@@ -276,19 +341,22 @@ export function applyReducerResult(
           op.title,
           op.context ?? '',
           op.due_date ?? null,
-          op.source_log_id,
+          sourceLogId,
           nowIso,
           nowIso,
         );
-        addSummary(op.source_log_id, `新建：${op.title}`);
+        addSummary(sourceLogId, `新建：${op.title}`);
+        createdTasks.push({ op_index: opIndex, id, title: op.title });
+        appliedOps++;
         continue;
       }
 
       if (op.op === 'add_memory') {
+        const sourceLogId = materializeSourceLogId();
         db.prepare(
           `INSERT INTO memory_notes (content, source_log_id, active, created_at)
            VALUES (?, ?, 1, ?)`,
-        ).run(op.content, op.source_log_id, nowIso);
+        ).run(op.content, sourceLogId, nowIso);
         // 滑动窗口保留最近 15 条有效记忆
         db.prepare(
           `UPDATE memory_notes
@@ -300,7 +368,8 @@ export function applyReducerResult(
              LIMIT -1 OFFSET 15
            )`,
         ).run();
-        addSummary(op.source_log_id, '沉淀记忆');
+        addSummary(sourceLogId, '沉淀记忆');
+        appliedOps++;
         continue;
       }
 
@@ -309,26 +378,32 @@ export function applyReducerResult(
           .prepare('SELECT id FROM memory_notes WHERE id = ?')
           .get(op.memory_id) as { id: number } | undefined;
         if (!row) {
-          console.warn(`[reducer] 跳过不存在的 memory_id=${op.memory_id}`);
+          const msg = `跳过不存在的 memory_id=${op.memory_id}`;
+          console.warn(`[reducer] ${msg}`);
+          warnings.push(msg);
           continue;
         }
+        const sourceLogId = materializeSourceLogId();
         db.prepare('UPDATE memory_notes SET active = 0 WHERE id = ?').run(op.memory_id);
-        addSummary(op.source_log_id, '归档记忆');
+        addSummary(sourceLogId, '归档记忆');
+        appliedOps++;
         continue;
       }
 
       if (op.op === 'noop') {
+        const sourceLogId = materializeSourceLogId();
         addSummary(
-          op.source_log_id,
+          sourceLogId,
           op.reason?.trim() ? `纯记录（${op.reason.trim()}）` : '纯记录归档',
         );
+        appliedOps++;
         continue;
       }
 
       // 操作现有任务：update / complete / drop / snooze
       const existing = db
         .prepare(
-          'SELECT id, title, context, status, due_date, snooze_until, mention_count FROM tasks WHERE id = ?',
+          'SELECT id, title, context, status, due_date, snooze_until, mention_count, zombie_reason FROM tasks WHERE id = ?',
         )
         .get(op.task_id) as
         | {
@@ -339,13 +414,18 @@ export function applyReducerResult(
             due_date: string | null;
             snooze_until: string | null;
             mention_count: number;
+            zombie_reason: string | null;
           }
         | undefined;
 
       if (!existing) {
-        console.warn(`[reducer] 跳过不存在的 task_id=${op.task_id}`);
+        const msg = `跳过不存在的 task_id=${op.task_id}`;
+        console.warn(`[reducer] ${msg}`);
+        warnings.push(msg);
         continue;
       }
+
+      const sourceLogId = materializeSourceLogId();
 
       if (op.op === 'update') {
         const nextTitle = op.title?.trim() || existing.title;
@@ -359,6 +439,12 @@ export function applyReducerResult(
         const nextStatus = op.reopen ? 'active' : existing.status;
         const nextSnooze = op.reopen ? null : existing.snooze_until;
         const nextMention = existing.mention_count + (op.increment_mention ? 1 : 0);
+        let nextZombieReason: string | null = null;
+        if ('zombie_reason' in op && op.zombie_reason !== undefined) {
+          nextZombieReason = op.zombie_reason ? op.zombie_reason.trim() || null : null;
+        } else if ('clear_zombie' in op && op.clear_zombie) {
+          nextZombieReason = null;
+        }
 
         db.prepare(
           `UPDATE tasks
@@ -368,7 +454,7 @@ export function applyReducerResult(
                due_date = ?,
                snooze_until = ?,
                mention_count = ?,
-               zombie_reason = NULL,
+               zombie_reason = ?,
                updated_at = ?
            WHERE id = ?`,
         ).run(
@@ -378,13 +464,15 @@ export function applyReducerResult(
           nextDue ?? null,
           nextSnooze,
           nextMention,
+          nextZombieReason,
           nowIso,
           existing.id,
         );
         addSummary(
-          op.source_log_id,
+          sourceLogId,
           `${op.reopen ? '重开并更新' : '更新'}：${nextTitle}`,
         );
+        appliedOps++;
         continue;
       }
 
@@ -397,7 +485,8 @@ export function applyReducerResult(
                updated_at = ?
            WHERE id = ?`,
         ).run(nowIso, existing.id);
-        addSummary(op.source_log_id, `完成：${existing.title}`);
+        addSummary(sourceLogId, `完成：${existing.title}`);
+        appliedOps++;
         continue;
       }
 
@@ -410,7 +499,8 @@ export function applyReducerResult(
                updated_at = ?
            WHERE id = ?`,
         ).run(nowIso, existing.id);
-        addSummary(op.source_log_id, `放弃：${existing.title}`);
+        addSummary(sourceLogId, `放弃：${existing.title}`);
+        appliedOps++;
         continue;
       }
 
@@ -424,32 +514,41 @@ export function applyReducerResult(
                updated_at = ?
            WHERE id = ?`,
         ).run(op.snooze_until, nowIso, existing.id);
-        addSummary(op.source_log_id, `推迟至 ${op.snooze_until}：${existing.title}`);
+        addSummary(sourceLogId, `推迟至 ${op.snooze_until}：${existing.title}`);
+        appliedOps++;
       }
     }
 
-    if (result.daily_focus_ids && result.daily_focus_ids.length > 0) {
-      const candidateIds = [...new Set(result.daily_focus_ids)].slice(0, 3);
-      const validIds: string[] = [];
-      const checkStmt = db.prepare(
-        `SELECT id FROM tasks WHERE id = ? AND status = 'active'`,
-      );
-      for (const id of candidateIds) {
-        if (checkStmt.get(id)) {
-          validIds.push(id);
-        }
-      }
-      if (validIds.length > 0) {
+    if (result.daily_focus_ids !== undefined) {
+      if (result.daily_focus_ids.length === 0) {
         db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
-        const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
-        for (const id of validIds) {
-          markStmt.run(id);
+      } else {
+        const candidateIds = [...new Set(result.daily_focus_ids)].slice(0, 3);
+        const validIds: string[] = [];
+        const checkStmt = db.prepare(
+          `SELECT id FROM tasks WHERE id = ? AND status = 'active'`,
+        );
+        for (const id of candidateIds) {
+          if (checkStmt.get(id)) {
+            validIds.push(id);
+          } else {
+            warnings.push(`daily_focus_ids 中 ${id} 不存在或非活跃状态，已忽略`);
+          }
+        }
+        if (validIds.length > 0) {
+          db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
+          const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
+          for (const id of validIds) {
+            markStmt.run(id);
+          }
         }
       }
     }
 
-    if (result.daily_brief?.trim()) {
+    if (result.daily_brief !== undefined && result.daily_brief.trim() !== '') {
       setSetting(db, 'daily_brief', result.daily_brief.trim());
+    } else if (result.daily_brief === '') {
+      setSetting(db, 'daily_brief', '');
     }
 
     const markLogStmt = db.prepare(
@@ -464,5 +563,17 @@ export function applyReducerResult(
       const summary = entries && entries.length > 0 ? entries.join('；') : '纯记录归档';
       markLogStmt.run(summary, log.id);
     }
+    for (const auditId of auditLogsToSummarize) {
+      const entries = summaryMap.get(auditId);
+      const summary = entries && entries.length > 0 ? entries.join('；') : 'Agent 直接操作';
+      markLogStmt.run(summary, auditId);
+    }
   });
+
+  return {
+    processed_count: pendingLogs.length,
+    applied_ops: appliedOps,
+    created_tasks: createdTasks,
+    warnings,
+  };
 }

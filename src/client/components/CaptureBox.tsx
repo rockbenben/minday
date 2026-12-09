@@ -58,18 +58,40 @@ export function CaptureBox({
       );
     }
     if (syncState.ai_mode === 'external') {
+      const seenLabel = syncState.last_agent_seen_at
+        ? `最近活跃：${syncState.last_agent_name ? `${syncState.last_agent_name} · ` : ''}${syncState.last_agent_seen_at.slice(0, 16).replace('T', ' ')}`
+        : '尚无外部 Agent 连接记录';
+      const totalPending = syncState.pending_count + syncState.failed_count;
+      const hasWork = totalPending > 0 || syncState.pending_jobs_count > 0;
+      const label =
+        totalPending > 0 && syncState.pending_jobs_count > 0
+          ? `外部 Agent · ${totalPending} 条待整理 / ${syncState.pending_jobs_count} 作业`
+          : totalPending > 0
+            ? `外部 Agent · ${totalPending} 条待整理 · 点击派发`
+            : syncState.pending_jobs_count > 0
+              ? `外部 Agent · ${syncState.pending_jobs_count} 个待处理作业`
+              : '外部 Agent 托管';
+
       return (
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-300 hover:bg-sky-500/20 transition cursor-pointer"
-        >
-          <span>
-            {syncState.pending_count > 0
-              ? `外部 Agent · ${syncState.pending_count} 条待整理`
-              : '外部 Agent 托管'}
-          </span>
-        </button>
+        <Tooltip title={`${seenLabel}${totalPending > 0 ? '（点击手动派发整理作业）' : '（点击打开设置）'}`}>
+          <button
+            type="button"
+            onClick={() => {
+              if (totalPending > 0) {
+                void onSyncNow();
+              } else {
+                onOpenSettings();
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition cursor-pointer ${
+              hasWork
+                ? 'border-sky-400/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                : 'border-sky-500/35 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20'
+            }`}
+          >
+            <span>{label}</span>
+          </button>
+        </Tooltip>
       );
     }
     if (!syncState.ai_configured) {

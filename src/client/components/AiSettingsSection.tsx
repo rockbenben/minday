@@ -23,6 +23,7 @@ import {
   endpointResourcesFor,
   findEndpointByBase,
   isLoopbackUrl,
+  isPrivateOrLocalUrl,
   modelSuggestionsFor,
   presetMatchesUrl,
   reconcileThinking,
@@ -402,7 +403,7 @@ export function AiSettingsSection({
         <div>
           <div className="mb-1 text-xs text-zinc-400">
             API Key{' '}
-            {resources?.keyOptional || (rec.baseUrl && isLoopbackUrl(rec.baseUrl))
+            {resources?.keyOptional || (rec.baseUrl && isPrivateOrLocalUrl(rec.baseUrl))
               ? '（该服务免密钥/可选）'
               : ''}
           </div>

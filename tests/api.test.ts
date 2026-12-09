@@ -308,4 +308,50 @@ describe('REST API integration', () => {
 
     db.close();
   });
+
+  it('supports TRUST_PROXY=0 hardening and Bearer-only CORS headers without credentials', async () => {
+    const { db, queue, cron } = createTestContext();
+    const apiToken = getSetting(db, 'api_token')!;
+    const strictEnv: NodeJS.ProcessEnv = {
+      NODE_ENV: 'production',
+      APP_PASSWORD: 'secret-password',
+      TZ: 'Asia/Shanghai',
+      TRUST_PROXY: '0',
+    };
+    const strictApp = createApp({ db, queue, cron, env: strictEnv, tz: 'Asia/Shanghai' });
+
+    // Spoofed x-forwarded-proto=https is ignored when TRUST_PROXY=0
+    const loginRes = await strictApp.request('http://192.168.1.20:3000/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-for': '203.0.113.1',
+      },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    expect(loginRes.status).toBe(200);
+    expect((loginRes.headers.get('set-cookie') ?? '').toLowerCase()).not.toContain('; secure');
+
+    // CORS preflight & Bearer response on /api/mcp
+    const preflight = await strictApp.request('http://192.168.1.20:3000/api/mcp', {
+      method: 'OPTIONS',
+      headers: { origin: 'http://192.168.1.99:5173' },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
+    expect(preflight.headers.get('access-control-allow-credentials')).toBeNull();
+
+    const bearerCors = await strictApp.request('http://192.168.1.20:3000/api/agent/jobs', {
+      headers: {
+        origin: 'http://192.168.1.99:5173',
+        authorization: `Bearer ${apiToken}`,
+      },
+    });
+    expect(bearerCors.status).toBe(200);
+    expect(bearerCors.headers.get('access-control-allow-origin')).toBe('*');
+    expect(bearerCors.headers.get('access-control-allow-credentials')).toBeNull();
+
+    db.close();
+  });
 });

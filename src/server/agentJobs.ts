@@ -1,0 +1,301 @@
+import { createHmac } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { AgentJobItem, AgentJobType } from '../shared/types.js';
+import { readExternalAgentConfig } from './ai/settings.js';
+import { getSetting, inTransaction, setSetting } from './db.js';
+
+export function touchAgentSeen(
+  db: DatabaseSync,
+  nowIso: string,
+  agentName?: string | null,
+): void {
+  setSetting(db, 'last_agent_seen_at', nowIso);
+  const trimmed = agentName?.trim();
+  if (trimmed) {
+    setSetting(db, 'last_agent_name', trimmed.slice(0, 80));
+  }
+}
+
+export function readAgentSeen(db: DatabaseSync): {
+  last_agent_seen_at: string | null;
+  last_agent_name: string | null;
+} {
+  return {
+    last_agent_seen_at: getSetting(db, 'last_agent_seen_at'),
+    last_agent_name: getSetting(db, 'last_agent_name'),
+  };
+}
+
+export function toUtcIso(iso: string): string {
+  const ms = Date.parse(iso);
+  return new Date(Number.isFinite(ms) ? ms : Date.now()).toISOString();
+}
+
+export function expireStaleClaims(db: DatabaseSync, nowIso: string): number {
+  const nowUtc = toUtcIso(nowIso);
+  const info = db
+    .prepare(
+      `UPDATE agent_jobs
+       SET status = 'pending',
+           claimed_by = NULL,
+           claimed_until = NULL,
+           updated_at = ?
+       WHERE status = 'claimed'
+         AND claimed_until IS NOT NULL
+         AND claimed_until <= ?`,
+    )
+    .run(nowIso, nowUtc);
+  return Number(info.changes ?? 0);
+}
+
+export interface EnqueueAgentJobInput {
+  jobType: AgentJobType;
+  triggerSource: string;
+  payload?: Record<string, unknown> | null;
+  nowIso: string;
+  dedupePending?: boolean;
+}
+
+export function enqueueAgentJob(
+  db: DatabaseSync,
+  input: EnqueueAgentJobInput,
+): { job: AgentJobItem; deduplicated: boolean } {
+  const dedupe = input.dedupePending ?? true;
+  const payloadJson = input.payload ? JSON.stringify(input.payload) : null;
+
+  return inTransaction(db, () => {
+    expireStaleClaims(db, input.nowIso);
+
+    if (dedupe) {
+      const existing = db
+        .prepare(
+          `SELECT * FROM agent_jobs
+           WHERE job_type = ? AND status IN ('pending', 'claimed')
+           ORDER BY id ASC
+           LIMIT 1`,
+        )
+        .get(input.jobType) as unknown as AgentJobItem | undefined;
+
+      if (existing) {
+        if (payloadJson !== null) {
+          db.prepare(
+            `UPDATE agent_jobs
+             SET payload_json = ?, updated_at = ?
+             WHERE id = ?`,
+          ).run(payloadJson, input.nowIso, existing.id);
+        } else {
+          db.prepare(
+            `UPDATE agent_jobs
+             SET updated_at = ?
+             WHERE id = ?`,
+          ).run(input.nowIso, existing.id);
+        }
+        const refreshed = db
+          .prepare('SELECT * FROM agent_jobs WHERE id = ?')
+          .get(existing.id) as unknown as AgentJobItem;
+        return { job: { ...refreshed }, deduplicated: true };
+      }
+    }
+
+    const res = db
+      .prepare(
+        `INSERT INTO agent_jobs (
+           job_type, trigger_source, status, payload_json,
+           claimed_by, claimed_until, error_detail, created_at, updated_at
+         ) VALUES (?, ?, 'pending', ?, NULL, NULL, NULL, ?, ?)`,
+      )
+      .run(input.jobType, input.triggerSource, payloadJson, input.nowIso, input.nowIso);
+
+    const row = db
+      .prepare('SELECT * FROM agent_jobs WHERE id = ?')
+      .get(Number(res.lastInsertRowid)) as unknown as AgentJobItem;
+    return { job: { ...row }, deduplicated: false };
+  });
+}
+
+export function listOpenAgentJobs(db: DatabaseSync, nowIso: string): AgentJobItem[] {
+  expireStaleClaims(db, nowIso);
+  const rows = db
+    .prepare(
+      `SELECT * FROM agent_jobs
+       WHERE status IN ('pending', 'claimed')
+       ORDER BY id ASC`,
+    )
+    .all() as unknown as AgentJobItem[];
+  return rows.map((r) => ({ ...r }));
+}
+
+export function countOpenAgentJobs(db: DatabaseSync, nowIso: string): number {
+  expireStaleClaims(db, nowIso);
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM agent_jobs WHERE status IN ('pending', 'claimed')`,
+    )
+    .get() as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
+export function claimAgentJob(
+  db: DatabaseSync,
+  jobId: number,
+  agentName: string,
+  leaseSeconds: number,
+  nowIso: string,
+): { ok: true; job: AgentJobItem } | { ok: false; reason: 'not_found' | 'conflict'; job?: AgentJobItem } {
+  const safeLeaseSec = Math.min(Math.max(Math.floor(leaseSeconds) || 300, 30), 3600);
+  const nowMs = Date.parse(nowIso);
+  const claimUntilIso = new Date((Number.isFinite(nowMs) ? nowMs : Date.now()) + safeLeaseSec * 1000).toISOString();
+  const safeAgent = agentName.trim().slice(0, 80) || 'external-agent';
+
+  return inTransaction(db, () => {
+    expireStaleClaims(db, nowIso);
+    const existing = db
+      .prepare('SELECT * FROM agent_jobs WHERE id = ?')
+      .get(jobId) as unknown as AgentJobItem | undefined;
+    if (!existing) {
+      return { ok: false as const, reason: 'not_found' as const };
+    }
+    if (existing.status !== 'pending') {
+      return { ok: false as const, reason: 'conflict' as const, job: { ...existing } };
+    }
+
+    db.prepare(
+      `UPDATE agent_jobs
+       SET status = 'claimed',
+           claimed_by = ?,
+           claimed_until = ?,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(safeAgent, claimUntilIso, nowIso, jobId);
+
+    const updated = db
+      .prepare('SELECT * FROM agent_jobs WHERE id = ?')
+      .get(jobId) as unknown as AgentJobItem;
+    return { ok: true as const, job: { ...updated } };
+  });
+}
+
+export function completeAgentJob(
+  db: DatabaseSync,
+  jobId: number,
+  nowIso: string,
+): AgentJobItem | null {
+  const info = db
+    .prepare(
+      `UPDATE agent_jobs
+       SET status = 'done',
+           claimed_until = NULL,
+           error_detail = NULL,
+           updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(nowIso, jobId);
+  if (Number(info.changes ?? 0) === 0) return null;
+  const row = db
+    .prepare('SELECT * FROM agent_jobs WHERE id = ?')
+    .get(jobId) as unknown as AgentJobItem | undefined;
+  return row ? { ...row } : null;
+}
+
+export function failAgentJob(
+  db: DatabaseSync,
+  jobId: number,
+  errorDetail: string,
+  nowIso: string,
+): AgentJobItem | null {
+  const info = db
+    .prepare(
+      `UPDATE agent_jobs
+       SET status = 'failed',
+           claimed_until = NULL,
+           error_detail = ?,
+           updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(errorDetail.slice(0, 500), nowIso, jobId);
+  if (Number(info.changes ?? 0) === 0) return null;
+  const row = db
+    .prepare('SELECT * FROM agent_jobs WHERE id = ?')
+    .get(jobId) as unknown as AgentJobItem | undefined;
+  return row ? { ...row } : null;
+}
+
+export function completeOpenJobsByType(
+  db: DatabaseSync,
+  jobType: AgentJobType,
+  nowIso: string,
+): number {
+  const info = db
+    .prepare(
+      `UPDATE agent_jobs
+       SET status = 'done',
+           claimed_until = NULL,
+           error_detail = NULL,
+           updated_at = ?
+       WHERE job_type = ?
+         AND status IN ('pending', 'claimed')`,
+    )
+    .run(nowIso, jobType);
+  return Number(info.changes ?? 0);
+}
+
+export interface WebhookDispatchResult {
+  sent: boolean;
+  error?: string;
+}
+
+export async function dispatchExternalAgentWebhook(
+  db: DatabaseSync,
+  payload: {
+    event: string;
+    job: AgentJobItem;
+    pendingLogsCount: number;
+    publicUrl: string;
+    nowIso: string;
+  },
+  opts: { fetchFn?: typeof fetch } = {},
+): Promise<WebhookDispatchResult> {
+  const cfg = readExternalAgentConfig(db);
+  const webhookUrl = cfg.webhookUrl.trim();
+  if (!webhookUrl) {
+    return { sent: false };
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+  const bodyStr = JSON.stringify({
+    event: payload.event,
+    job: payload.job,
+    pending_logs_count: payload.pendingLogsCount,
+    public_url: payload.publicUrl,
+    timestamp: payload.nowIso,
+  });
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+  };
+  const secret = cfg.webhookSecret.trim();
+  if (secret) {
+    headers['authorization'] = `Bearer ${secret}`;
+    const sig = createHmac('sha256', secret).update(bodyStr, 'utf8').digest('hex');
+    headers['x-minday-signature'] = `sha256=${sig}`;
+  }
+
+  try {
+    const res = await fetchFn(webhookUrl, {
+      method: 'POST',
+      headers,
+      body: bodyStr,
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const errMsg = `HTTP ${res.status}`;
+      console.warn(`[agentWebhook] dispatch failed: ${errMsg}`);
+      return { sent: false, error: errMsg };
+    }
+    return { sent: true };
+  } catch (err) {
+    const errMsg = (err as Error).message || 'Webhook 请求失败';
+    console.warn(`[agentWebhook] dispatch error: ${errMsg}`);
+    return { sent: false, error: errMsg };
+  }
+}

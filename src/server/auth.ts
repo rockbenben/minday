@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { getSetting } from './db.js';
 
 export const SESSION_COOKIE_NAME = 'ai_stream_session';
@@ -49,9 +50,11 @@ export function verifySessionToken(
   return constantTimeStringEqual(parts[2] ?? '', expectedSig);
 }
 
-export function isHttpsRequest(c: Context): boolean {
-  const forwarded = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
-  if (forwarded) return forwarded === 'https';
+export function isHttpsRequest(c: Context, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TRUST_PROXY !== '0') {
+    const forwarded = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    if (forwarded) return forwarded === 'https';
+  }
   try {
     return new URL(c.req.url).protocol === 'https:';
   } catch {
@@ -59,14 +62,18 @@ export function isHttpsRequest(c: Context): boolean {
   }
 }
 
-export function issueSessionCookie(c: Context, secret: string): void {
+export function issueSessionCookie(
+  c: Context,
+  secret: string,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
   const token = signSessionToken(secret);
   setCookie(c, SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'Lax',
     path: '/',
     maxAge: SESSION_TTL_SECONDS,
-    secure: isHttpsRequest(c),
+    secure: isHttpsRequest(c, env),
   });
 }
 
@@ -115,11 +122,19 @@ export class LoginRateLimiter {
   }
 }
 
-export function getClientIp(c: Context): string {
-  const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
-  if (forwarded) return forwarded;
-  const realIp = c.req.header('x-real-ip')?.trim();
-  if (realIp) return realIp;
+export function getClientIp(c: Context, env: NodeJS.ProcessEnv = process.env): string {
+  if (env.TRUST_PROXY !== '0') {
+    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+    if (forwarded) return forwarded;
+    const realIp = c.req.header('x-real-ip')?.trim();
+    if (realIp) return realIp;
+  }
+  try {
+    const addr = getConnInfo(c)?.remote?.address?.trim();
+    if (addr) return addr;
+  } catch {
+    // Non-Node test runtime (e.g. app.request without socket)
+  }
   return 'local';
 }
 

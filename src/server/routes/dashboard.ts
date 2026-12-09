@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
+import { countOpenAgentJobs, readAgentSeen } from '../agentJobs.js';
 import { getSetting, wakeExpiredSnoozedTasks } from '../db.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import { isAiConfigured, readAiMode } from '../ai/settings.js';
@@ -110,6 +111,9 @@ export function buildDashboardData(
     )
     .get() as { error_detail: string | null } | undefined;
 
+  const seen = readAgentSeen(db);
+  const pendingJobsCount = countOpenAgentJobs(db, timeCtx.iso);
+
   return {
     today: timeCtx.date,
     daily_brief: dailyBrief,
@@ -126,6 +130,9 @@ export function buildDashboardData(
       is_processing: queue.isProcessing,
       ai_configured: isAiConfigured(db),
       ai_mode: readAiMode(db),
+      pending_jobs_count: pendingJobsCount,
+      last_agent_seen_at: seen.last_agent_seen_at,
+      last_agent_name: seen.last_agent_name,
     },
   };
 }
