@@ -11,6 +11,7 @@ import type { TaskAction, TaskItem } from '../../shared/types.js';
 interface FocusSectionProps {
   today: string;
   dailyBrief: string;
+  dailyBriefAt: string | null;
   tasks: TaskItem[];
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
 }
@@ -32,11 +33,14 @@ function dueBadge(dueDate: string | null, today: string) {
 export function FocusSection({
   today,
   dailyBrief,
+  dailyBriefAt,
   tasks,
   onAction,
 }: FocusSectionProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  // 摘要可能来自昨天（定时回顾没跑/失败时），标出日期，避免被误读成"今天的安排"。
+  const briefDate = dailyBriefAt ? dailyBriefAt.slice(0, 10) : '';
 
   const run = async (task: TaskItem, action: TaskAction) => {
     const key = `${task.id}:${action}`;
@@ -58,7 +62,7 @@ export function FocusSection({
         </h2>
         {dailyBrief && (
           <span className="text-xs text-zinc-400 truncate max-w-[75%]" title={dailyBrief}>
-            {dailyBrief}
+            {briefDate && briefDate !== today ? `${briefDate.slice(5)} 摘要：${dailyBrief}` : dailyBrief}
           </span>
         )}
       </div>

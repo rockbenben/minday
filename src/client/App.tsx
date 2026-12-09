@@ -232,6 +232,7 @@ function Workbench() {
             <FocusSection
               today={dashboard.today}
               dailyBrief={dashboard.daily_brief}
+              dailyBriefAt={dashboard.daily_brief_at}
               tasks={dashboard.focus_tasks}
               onAction={handleTaskAction}
             />

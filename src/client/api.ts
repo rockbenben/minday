@@ -3,6 +3,7 @@ import type {
   AiEndpoint,
   DashboardResponse,
   ExternalAgentConfig,
+  MemoryItem,
   RawLogItem,
   ReviewItem,
   ReviewType,
@@ -114,6 +115,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ type, dry_run: dryRun }),
     }),
+
+  getMemories: (includeArchived = true) =>
+    request<{ memories: MemoryItem[] }>(
+      `/api/memories?include_archived=${includeArchived ? '1' : '0'}`,
+    ),
+  archiveMemory: (id: number) =>
+    request<{ ok: boolean }>(`/api/memories/${id}/archive`, { method: 'POST' }),
+  restoreMemory: (id: number) =>
+    request<{ ok: boolean }>(`/api/memories/${id}/restore`, { method: 'POST' }),
 
   getSettings: () => request<SettingsResponse>('/api/settings'),
   updateSettings: (payload: SettingsUpdatePayload) =>

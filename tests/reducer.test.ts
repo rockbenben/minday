@@ -101,6 +101,11 @@ describe('Patch Ops reducer', () => {
     };
     expect(mem.content).toBe('最近两周在准备考驾照');
 
+    const briefAt = db.prepare("SELECT value FROM settings WHERE key = 'daily_brief_at'").get() as {
+      value: string;
+    };
+    expect(briefAt.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+
     // Second batch: snooze t_101 and verify retry on initial invalid JSON
     const id5 = Number(insertLog.run('合同推迟到下周再说').lastInsertRowid);
     let calls = 0;

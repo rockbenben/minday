@@ -547,8 +547,10 @@ export function applyReducerResult(
 
     if (result.daily_brief !== undefined && result.daily_brief.trim() !== '') {
       setSetting(db, 'daily_brief', result.daily_brief.trim());
+      setSetting(db, 'daily_brief_at', nowIso);
     } else if (result.daily_brief === '') {
       setSetting(db, 'daily_brief', '');
+      setSetting(db, 'daily_brief_at', '');
     }
 
     const markLogStmt = db.prepare(

@@ -188,6 +188,61 @@ describe('REST API integration', () => {
     db.close();
   });
 
+  it('lets the web UI list, archive, and restore AI memories without marking agent activity', async () => {
+    const { db, app } = createTestContext();
+
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    db.prepare(
+      `INSERT INTO memory_notes (content, source_log_id, active, created_at)
+       VALUES ('最近在准备认证考试', NULL, 1, '2026-12-08T09:00:00+08:00')`,
+    ).run();
+
+    // Bearer token is for external agents only; the web memory routes require a session.
+    const bearer = getSetting(db, 'api_token')!;
+    const bearerDenied = await app.request('http://127.0.0.1:3000/api/memories', {
+      headers: { authorization: `Bearer ${bearer}` },
+    });
+    expect(bearerDenied.status).toBe(401);
+
+    const listRes = await app.request('http://127.0.0.1:3000/api/memories?include_archived=1', {
+      headers: { cookie },
+    });
+    expect(listRes.status).toBe(200);
+    const listed = (await listRes.json()) as {
+      memories: Array<{ id: number; content: string; active: number }>;
+    };
+    expect(listed.memories).toHaveLength(1);
+    expect(listed.memories[0]).toMatchObject({ content: '最近在准备认证考试', active: 1 });
+
+    const memoryId = listed.memories[0]!.id;
+    const archiveRes = await app.request(
+      `http://127.0.0.1:3000/api/memories/${memoryId}/archive`,
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(archiveRes.status).toBe(200);
+    const activeOnly = (await (
+      await app.request('http://127.0.0.1:3000/api/memories', { headers: { cookie } })
+    ).json()) as { memories: unknown[] };
+    expect(activeOnly.memories).toHaveLength(0);
+
+    const restoreRes = await app.request(
+      `http://127.0.0.1:3000/api/memories/${memoryId}/restore`,
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(restoreRes.status).toBe(200);
+
+    // 网页端操作不应刷新"外部 Agent 最近活跃"时间。
+    expect(getSetting(db, 'last_agent_seen_at')).toBeNull();
+
+    db.close();
+  });
+
   it('supports external agent guide/context/patch/review, log date filtering, and external mode boundaries', async () => {
     const { db, app } = createTestContext();
     const apiToken = getSetting(db, 'api_token')!;

@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Button, Drawer, Empty, Input, Tag, message } from 'antd';
-import { SearchOutlined } from '@ant-design/icons';
+import { Button, Drawer, Empty, Input, Tabs, Tag, message } from 'antd';
+import { InboxOutlined, RollbackOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
-import type { LogProcessStatus, LogSource, RawLogItem } from '../../shared/types.js';
+import type {
+  LogProcessStatus,
+  LogSource,
+  MemoryItem,
+  RawLogItem,
+} from '../../shared/types.js';
 
 const SOURCE_BADGE: Record<LogSource, { text: string; color: string }> = {
   web: { text: 'Web', color: 'blue' },
@@ -28,6 +33,10 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
   const [total, setTotal] = useState(0);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memoriesLoading, setMemoriesLoading] = useState(false);
+  const [memoryBusyId, setMemoryBusyId] = useState<number | null>(null);
+  const [tab, setTab] = useState('logs');
   const [msgApi, contextHolder] = message.useMessage();
 
   const load = async (q: string, append = false) => {
@@ -44,35 +53,57 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
     }
   };
 
+  const loadMemories = async () => {
+    setMemoriesLoading(true);
+    try {
+      const res = await api.getMemories(true);
+      setMemories(res.memories);
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    } finally {
+      setMemoriesLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (open) {
       void load(query, false);
+      void loadMemories();
     }
   }, [open]);
 
-  return (
-    <Drawer
-      title={`原始记录流（不可编辑 · 共 ${total} 条）`}
-      open={open}
-      onClose={onClose}
-      size="large"
-      styles={{ body: { padding: '16px' } }}
-    >
-      {contextHolder}
-      <div className="mb-4">
-        <Input
-          allowClear
-          prefix={<SearchOutlined className="text-zinc-500" />}
-          placeholder="搜索原始内容或 AI 摘要..."
-          value={query}
-          onChange={(e) => {
-            const v = e.target.value;
-            setQuery(v);
-            if (v === '') void load('', false);
-          }}
-          onPressEnter={() => void load(query, false)}
-        />
-      </div>
+  const toggleMemory = async (memory: MemoryItem) => {
+    setMemoryBusyId(memory.id);
+    try {
+      if (memory.active) {
+        await api.archiveMemory(memory.id);
+      } else {
+        await api.restoreMemory(memory.id);
+      }
+      await loadMemories();
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    } finally {
+      setMemoryBusyId(null);
+    }
+  };
+
+  const activeMemoryCount = memories.filter((memory) => memory.active).length;
+
+  const logsPanel = (
+    <div className="space-y-4">
+      <Input
+        allowClear
+        prefix={<SearchOutlined className="text-zinc-500" />}
+        placeholder="搜索原始内容或 AI 摘要..."
+        value={query}
+        onChange={(e) => {
+          const v = e.target.value;
+          setQuery(v);
+          if (v === '') void load('', false);
+        }}
+        onPressEnter={() => void load(query, false)}
+      />
 
       {loading && logs.length === 0 ? (
         <div className="py-8 text-center text-xs text-zinc-500">加载中...</div>
@@ -125,6 +156,86 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
           )}
         </div>
       )}
+    </div>
+  );
+
+  const memoriesPanel = (
+    <div className="space-y-3">
+      <p className="m-0 text-[11px] leading-relaxed text-zinc-500">
+        AI 从记录里沉淀的背景事实（如「最近在准备考试」），最多 15 条生效；归档后不再参与整理与回顾。
+      </p>
+      {memoriesLoading && memories.length === 0 ? (
+        <div className="py-8 text-center text-xs text-zinc-500">加载中...</div>
+      ) : memories.length === 0 ? (
+        <Empty
+          description="还没有沉淀记忆：随手记些近况或背景，AI 会自动整理"
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+        />
+      ) : (
+        <div className="space-y-2.5">
+          {memories.map((memory) => (
+            <div
+              key={memory.id}
+              className="rounded-xl border border-zinc-800 bg-[#141417] p-3 space-y-1.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <Tag color={memory.active ? 'green' : 'default'} className="!m-0 text-[11px]">
+                  {memory.active ? '生效中' : '已归档'}
+                </Tag>
+                <span className="text-zinc-500">
+                  #{memory.id} · {memory.created_at.slice(0, 10)}
+                </span>
+              </div>
+              <div className="text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                {memory.content}
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={memory.active ? <InboxOutlined /> : <RollbackOutlined />}
+                  loading={memoryBusyId === memory.id}
+                  onClick={() => void toggleMemory(memory)}
+                  className="text-zinc-400 hover:text-zinc-100"
+                >
+                  {memory.active ? '归档' : '恢复'}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <Drawer
+      title="记录流与 AI 记忆"
+      open={open}
+      onClose={onClose}
+      size="large"
+      styles={{ body: { padding: '8px 16px 16px' } }}
+    >
+      {contextHolder}
+      <Tabs
+        activeKey={tab}
+        onChange={(key) => {
+          setTab(key);
+          if (key === 'memories') void loadMemories();
+        }}
+        items={[
+          {
+            key: 'logs',
+            label: `原始记录（共 ${total} 条）`,
+            children: logsPanel,
+          },
+          {
+            key: 'memories',
+            label: `AI 记忆${activeMemoryCount > 0 ? `（${activeMemoryCount} 条生效）` : ''}`,
+            children: memoriesPanel,
+          },
+        ]}
+      />
     </Drawer>
   );
 }

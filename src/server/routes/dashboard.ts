@@ -35,6 +35,7 @@ export function buildDashboardData(
   wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
 
   const dailyBrief = getSetting(db, 'daily_brief') ?? '';
+  const dailyBriefAt = getSetting(db, 'daily_brief_at');
 
   const unreadReviewRow = db
     .prepare(
@@ -117,6 +118,7 @@ export function buildDashboardData(
   return {
     today: timeCtx.date,
     daily_brief: dailyBrief,
+    daily_brief_at: dailyBriefAt,
     unread_review: unreadReviewRow ? { ...unreadReviewRow } : null,
     focus_tasks: focusTasks.map((t) => ({ ...t })),
     zombie_tasks: zombieTasks.map((t) => ({ ...t })),

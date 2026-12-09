@@ -177,6 +177,7 @@ export async function persistReviewResult(
     if (!isSilent) {
       if (parsed.daily_brief?.trim()) {
         setSetting(db, 'daily_brief', parsed.daily_brief.trim());
+        setSetting(db, 'daily_brief_at', timeCtx.iso);
       }
       if (parsed.focus_ids && parsed.focus_ids.length > 0) {
         const validIds: string[] = [];

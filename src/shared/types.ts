@@ -257,6 +257,15 @@ export interface TaskItem {
   updated_at: string;
 }
 
+export interface MemoryItem {
+  id: number;
+  content: string;
+  source_log_id: number | null;
+  /** 1 = 生效中（参与 AI 上下文），0 = 已归档 */
+  active: number;
+  created_at: string;
+}
+
 export interface ReviewItem {
   id: number;
   review_type: ReviewType;
@@ -281,6 +290,8 @@ export interface SyncState {
 export interface DashboardResponse {
   today: string;
   daily_brief: string;
+  /** daily_brief 的生成时间（本地 ISO），用于在页面上标注「这是哪天的摘要」。 */
+  daily_brief_at: string | null;
   unread_review: ReviewItem | null;
   focus_tasks: TaskItem[];
   zombie_tasks: TaskItem[];

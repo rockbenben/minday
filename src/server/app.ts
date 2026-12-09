@@ -20,6 +20,7 @@ import { createAuthRoutes } from './routes/auth.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
 import { createLogRoutes } from './routes/logs.js';
 import { createMcpRoutes } from './routes/mcp.js';
+import { createMemoryRoutes } from './routes/memories.js';
 import { createReviewRoutes } from './routes/reviews.js';
 import { createSettingsRoutes } from './routes/settings.js';
 import { createTaskRoutes } from './routes/tasks.js';
@@ -312,6 +313,10 @@ export function createApp(deps: AppDependencies): Hono {
       events,
     }),
   );
+
+  app.use('/api/memories', requireWebAuth);
+  app.use('/api/memories/*', requireWebAuth);
+  app.route('/api/memories', createMemoryRoutes(deps.db, events));
 
   app.use('/api/settings/*', requireWebAuth);
   app.use('/api/settings', requireWebAuth);

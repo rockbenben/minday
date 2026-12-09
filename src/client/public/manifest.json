@@ -2,6 +2,7 @@
   "name": "minday · AI 思考记录与主动回顾",
   "short_name": "minday",
   "description": "AI 思考记录、梳理与主动回顾系统",
+  "lang": "zh-CN",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090b",

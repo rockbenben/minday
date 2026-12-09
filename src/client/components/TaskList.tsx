@@ -11,6 +11,8 @@ import {
 } from '@ant-design/icons';
 import type { TaskAction, TaskItem, TaskStatus } from '../../shared/types.js';
 
+const ACTIVE_PREVIEW_LIMIT = 10;
+
 interface TaskListProps {
   today: string;
   activeTasks: TaskItem[];
@@ -38,6 +40,7 @@ export function TaskList({
 }: TaskListProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showFolded, setShowFolded] = useState(false);
+  const [showAllActive, setShowAllActive] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const run = async (task: TaskItem, action: TaskAction) => {
@@ -51,6 +54,12 @@ export function TaskList({
   };
 
   const foldedCount = snoozedTasks.length + archivedTasks.length;
+  // 记录用久了活跃任务会很多，默认只露前 10 条，其余点「展开全部」再看，避免看板被长列表淹没。
+  const hiddenActiveCount = Math.max(activeTasks.length - ACTIVE_PREVIEW_LIMIT, 0);
+  const visibleActiveTasks =
+    hiddenActiveCount === 0 || showAllActive
+      ? activeTasks
+      : activeTasks.slice(0, ACTIVE_PREVIEW_LIMIT);
 
   return (
     <div className="space-y-6">
@@ -73,8 +82,9 @@ export function TaskList({
             <div className="text-xs text-zinc-500 py-2">暂无其他活跃任务</div>
           )
         ) : (
+          <>
           <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-[#141417]">
-            {activeTasks.map((task) => {
+            {visibleActiveTasks.map((task) => {
               const expanded = expandedId === task.id;
               const overdue = Boolean(task.due_date && task.due_date < today);
               return (
@@ -162,6 +172,19 @@ export function TaskList({
               );
             })}
           </div>
+          {hiddenActiveCount > 0 && (
+            <div className="flex justify-center">
+              <Button
+                size="small"
+                type="text"
+                onClick={() => setShowAllActive((value) => !value)}
+                className="text-xs text-zinc-400 hover:text-zinc-100"
+              >
+                {showAllActive ? '收起' : `展开全部（${activeTasks.length}）`}
+              </Button>
+            </div>
+          )}
+          </>
         )}
       </section>
 
