@@ -101,6 +101,9 @@ export function ReviewDrawer({ open, aiMode, onClose, onReviewGenerated }: Revie
       } else {
         msgApi.success(`已生成${TYPE_LABEL[type]}简报`);
       }
+      if (res.pushErrors && res.pushErrors.length > 0) {
+        msgApi.warning(`简报已生成，但外部推送失败：${res.pushErrors.join('；')}`);
+      }
       await load();
       onReviewGenerated();
     } catch (err) {

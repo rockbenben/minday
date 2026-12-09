@@ -118,9 +118,15 @@ function Workbench() {
     };
   }, [authState, fetchDashboard]);
 
-  const handleSubmitLog = async (content: string) => {
-    await api.createLog(content);
-    await fetchDashboard();
+  const handleSubmitLog = async (content: string): Promise<boolean> => {
+    try {
+      await api.createLog(content);
+      await fetchDashboard();
+      return true;
+    } catch (err) {
+      msgApi.error((err as Error).message || '记录保存失败，请重试');
+      return false;
+    }
   };
 
   const handleSyncNow = async () => {

@@ -12,6 +12,14 @@ export interface PushOutcome {
   errors: string[];
 }
 
+/** 外部推送是可选旁路：必须快速失败，不能把 AI 队列堵在别人的 webhook 上。 */
+const PUSH_TIMEOUT_MS = 10_000;
+
+function pushErrorMessage(err: unknown): string {
+  const e = err as Error;
+  return e?.name === 'TimeoutError' ? `推送超时（${PUSH_TIMEOUT_MS / 1000} 秒未响应）` : (e?.message ?? '推送失败');
+}
+
 export async function dispatchOptionalPush(
   config: PushConfig,
   type: ReviewType,
@@ -29,12 +37,13 @@ export async function dispatchOptionalPush(
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ title, body: message }),
+        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(`Bark HTTP ${res.status}`);
         })
         .catch((err) => {
-          errors.push(`Bark: ${(err as Error).message}`);
+          errors.push(`Bark: ${pushErrorMessage(err)}`);
         }),
     );
   }
@@ -45,12 +54,13 @@ export async function dispatchOptionalPush(
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ type, title, message }),
+        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(`Webhook HTTP ${res.status}`);
         })
         .catch((err) => {
-          errors.push(`Webhook: ${(err as Error).message}`);
+          errors.push(`Webhook: ${pushErrorMessage(err)}`);
         }),
     );
   }
@@ -65,12 +75,13 @@ export async function dispatchOptionalPush(
           chat_id: config.telegramChatId.trim(),
           text: `${title}\n\n${message}`,
         }),
+        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(`Telegram HTTP ${res.status}`);
         })
         .catch((err) => {
-          errors.push(`Telegram: ${(err as Error).message}`);
+          errors.push(`Telegram: ${pushErrorMessage(err)}`);
         }),
     );
   }

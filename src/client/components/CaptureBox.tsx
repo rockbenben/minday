@@ -14,7 +14,8 @@ import { BrandMark } from './BrandMark.js';
 
 interface CaptureBoxProps {
   syncState: SyncState;
-  onSubmitLog: (content: string) => Promise<void>;
+  /** 成功保存返回 true；失败由上层提示，输入框保留原文供重试。 */
+  onSubmitLog: (content: string) => Promise<boolean>;
   onSyncNow: () => Promise<void>;
   onOpenReviews: () => void;
   onOpenLogs: () => void;
@@ -39,11 +40,13 @@ export function CaptureBox({
     if (!content || submitting) return;
     setSubmitting(true);
     try {
-      await onSubmitLog(content);
-      setText('');
-      setJustSaved(true);
-      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-      savedTimerRef.current = setTimeout(() => setJustSaved(false), 1800);
+      const saved = await onSubmitLog(content);
+      if (saved) {
+        setText('');
+        setJustSaved(true);
+        if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = setTimeout(() => setJustSaved(false), 1800);
+      }
     } finally {
       setSubmitting(false);
     }

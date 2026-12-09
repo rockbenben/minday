@@ -14,7 +14,7 @@ const SOURCE_BADGE: Record<LogSource, { text: string; color: string }> = {
 const STATUS_BADGE: Record<LogProcessStatus, { text: string; color: string }> = {
   pending: { text: '等待整理', color: 'processing' },
   processed: { text: '已整理', color: 'success' },
-  skipped: { text: '已同步', color: 'default' },
+  skipped: { text: '无需整理', color: 'default' },
   failed: { text: '整理失败', color: 'error' },
 };
 
