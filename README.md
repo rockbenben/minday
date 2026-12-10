@@ -1,6 +1,6 @@
 # minday
 
-> 打开网页随手写一句，AI 拆成待办与记忆，该回头看的它会自己递上来。
+> 随手写一句，AI 拆成待办与记忆，该回头看的它会自己递上来。
 
 单 Docker 容器自托管，数据只存在你自己的 `app.db` 里；AI 请求由你的容器直接发给你选的厂商，没有中转服务器，也不含遥测。
 
@@ -21,7 +21,7 @@
 | 模型 | 29 家厂商，OpenAI 兼容与 Anthropic 原生双协议；本机 Ollama / LM Studio 也能接 |
 | 外部 Agent | REST API 与 Streamable HTTP MCP，可交给 Claude Code / Codex |
 | 提醒 | 页面内简报卡；Bark、Webhook、Telegram 可选 |
-| 浏览器 | 现代浏览器，可加到主屏（PWA） |
+| 浏览器 | 现代浏览器；架在 HTTPS 后面可加到主屏（PWA），裸 HTTP 就是普通网页 |
 
 ## 能做什么
 
@@ -40,9 +40,9 @@ cp .env.example .env        # 至少填 APP_PASSWORD
 docker compose up -d
 ```
 
-打开 `http://<NAS-IP>:3000`，输密码，在首屏输入框写一句「明天上午给客户回邮件」。几秒后它变成一张任务卡——到这里就算用上了，模型配置见下一节。
+打开 `http://<NAS-IP>:3000`，输密码。先到「设置」配一个模型——没配模型就没人整理你的记录，写进去只会排队，输入框会提示「未配置 AI · 去设置」。
 
-镜像 `ghcr.io/rockbenben/minday:latest` 是现成的；想从源码构建，把最后一句换成 `docker compose up -d --build`。
+配好后回首屏写一句「明天上午给客户回邮件」，几秒后它变成一张任务卡，到这里就算用上了。镜像 `ghcr.io/rockbenben/minday:latest` 是现成的，想从源码构建就把最后一句换成 `docker compose up -d --build`。
 
 > [!IMPORTANT]
 > 备份就是复制 `${DATA_DIR:-./data}/app.db`，升级镜像不会动它。模型配置与 API Key 也存在这个文件里，备份请自己收好。
