@@ -104,10 +104,13 @@ export function enqueueAgentJob(
     expireStaleClaims(db, input.nowIso);
 
     if (dedupe) {
+      // 只合并仍待处理的作业：已被认领（claimed）的作业正由 Agent 处理，
+      // 把新记录并进去只会让 webhook 唤醒一个无法再认领的作业（409），
+      // 新记录就得等到下一次触发才被整理。
       const existing = db
         .prepare(
           `SELECT * FROM agent_jobs
-           WHERE job_type = ? AND status IN ('pending', 'claimed')
+           WHERE job_type = ? AND status = 'pending'
            ORDER BY id ASC
            LIMIT 1`,
         )

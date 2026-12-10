@@ -18,7 +18,7 @@
 | --- | --- |
 | 部署 | Docker 单容器，amd64 / arm64 双架构；或 Node.js 24+ 跑源码 |
 | 数据 | 一个 SQLite 文件 `${DATA_DIR}/app.db` |
-| 模型 | 29 家厂商，OpenAI 兼容与 Anthropic 原生双协议；本机 Ollama / LM Studio 也能接 |
+| 模型 | 30+ 家厂商，OpenAI 兼容与 Anthropic 原生双协议；本机 Ollama / LM Studio 也能接 |
 | 外部 Agent | REST API 与 Streamable HTTP MCP，可交给 Claude Code / Codex |
 | 提醒 | 页面内简报卡；Bark、Webhook、Telegram 可选 |
 | 浏览器 | 现代浏览器；架在 HTTPS 后面可加到主屏（PWA），裸 HTTP 就是普通网页 |
@@ -49,7 +49,7 @@ docker compose up -d
 
 ## 配置 AI（二选一）
 
-**用内置模型**：右上角「设置」→ 选厂商 → 填 API Key →「测试连接」→ 保存。预置 29 家，DeepSeek、Google AI Studio、OpenAI、Claude、Kimi、Qwen、OpenRouter、Groq、Mistral 都在里面，也能手填任意兼容网关；每家各自记住自己的 Key、模型与思考档位，来回切换不会互相覆盖。
+**用内置模型**：右上角「设置」→ 选厂商 → 填 API Key →「测试连接」→ 保存。预置 30+ 家，DeepSeek、Google AI Studio、OpenAI、Claude、Kimi、Qwen、OpenRouter、Groq、Mistral 都在里面，也能手填任意兼容网关；每家各自记住自己的 Key、模型与思考档位，来回切换不会互相覆盖。
 
 **交给外部 Agent（零额度）**：把 AI 模式切成 `external`，复制设置抽屉底部的「接入指令 / MCP 配置」丢给 Claude Code、Codex 或 OpenClaw。它们轮询 `/api/agent/jobs`，`pending_logs_count === 0` 时直接退出，几乎不耗额度。
 

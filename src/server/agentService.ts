@@ -129,11 +129,17 @@ export interface AgentContextOpts {
   includeArchived?: boolean;
 }
 
+/** SQLite 的 LIMIT/OFFSET 只收整数，外部传入小数会直接抛 datatype mismatch。 */
+function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback;
+  return Math.min(Math.max(n, min), max);
+}
+
 export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {}) {
   const timeCtx = getTimeContext(opts.tz);
   wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
 
-  const logLimit = Math.min(Math.max(opts.logLimit ?? 50, 1), 200);
+  const logLimit = clampInt(opts.logLimit, 50, 1, 200);
   const includeArchived = Boolean(opts.includeArchived);
 
   const pendingTotalRow = db
@@ -461,8 +467,8 @@ export function searchLogsData(
     offset?: number;
   } = {},
 ): { logs: RawLogItem[]; total: number } {
-  const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
-  const offset = Math.max(params.offset ?? 0, 0);
+  const limit = clampInt(params.limit, 50, 1, 200);
+  const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const q = (params.q ?? '').trim();
   const from = (params.from ?? '').trim();
   const to = (params.to ?? '').trim();
@@ -560,12 +566,13 @@ export function executeTaskAction(
 
   let logId = 0;
   inTransaction(db, () => {
+    // 关闭任务时不抹掉 is_focus / zombie_reason：这两个标记决定任务出现在
+    // 「今日焦点」还是「长期滞留打捞」，5 秒内撤销要原样带回；看板查询本身
+    // 只取 status='active'，留在关闭态上的标记不会让任务重新露出来。
     db.prepare(
       `UPDATE tasks
        SET status = ?,
            snooze_until = ?,
-           is_focus = 0,
-           zombie_reason = NULL,
            updated_at = ?
        WHERE id = ?`,
     ).run(nextStatus, snoozeUntil, timeCtx.iso, taskId);

@@ -3,6 +3,7 @@ import {
   configProblem,
   maskExternalAgentConfigForClient,
   maskKey,
+  mergeAiConfig,
   mergeEndpoint,
   mergeExternalAgentConfig,
 } from '../src/server/ai/settings.js';
@@ -54,6 +55,57 @@ describe('AI settings masking and validation', () => {
       undefined,
     );
     expect(orphanMask.apiKey).toBe('');
+  });
+
+  it('keeps the API key when a custom endpoint id changes but the origin does not', () => {
+    const stored = {
+      activeProviderId: 'custom:https://proxy.example.com/v1',
+      showCodingPlans: false,
+      endpoints: {
+        'custom:https://proxy.example.com/v1': {
+          protocol: 'openai' as const,
+          baseUrl: 'https://proxy.example.com/v1',
+          apiKey: 'sk-custom-secret-4321',
+          model: 'my-model',
+        },
+      },
+    };
+
+    const renamed = mergeAiConfig(
+      {
+        activeProviderId: 'custom:https://proxy.example.com/v1/chat/completions',
+        showCodingPlans: false,
+        endpoints: {
+          'custom:https://proxy.example.com/v1/chat/completions': {
+            protocol: 'openai',
+            baseUrl: 'https://proxy.example.com/v1/chat/completions',
+            apiKey: '••••4321',
+            model: 'my-model',
+          },
+        },
+      },
+      stored,
+    );
+    expect(
+      renamed.endpoints['custom:https://proxy.example.com/v1/chat/completions']?.apiKey,
+    ).toBe('sk-custom-secret-4321');
+
+    const movedHost = mergeAiConfig(
+      {
+        activeProviderId: 'custom:https://other.example.com/v1',
+        showCodingPlans: false,
+        endpoints: {
+          'custom:https://other.example.com/v1': {
+            protocol: 'openai',
+            baseUrl: 'https://other.example.com/v1',
+            apiKey: '••••4321',
+            model: 'my-model',
+          },
+        },
+      },
+      stored,
+    );
+    expect(movedHost.endpoints['custom:https://other.example.com/v1']?.apiKey).toBe('');
   });
 
   it('rejects non-ASCII characters in API keys and allows optional key for local hosts', () => {

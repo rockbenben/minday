@@ -418,6 +418,49 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     ctx.db.close();
   });
 
+  it('creates a fresh reduce job while the previous one is claimed, and rejects non-object claim bodies', async () => {
+    const ctx = setupExternalApp();
+    const bearer = { authorization: `Bearer ${ctx.apiToken}`, 'x-agent-name': 'claude-code' };
+
+    const first = enqueueAgentJob(ctx.db, {
+      jobType: 'reduce',
+      triggerSource: 'capture',
+      nowIso: '2026-12-09T10:00:00+08:00',
+    });
+    const claim = await ctx.app.request(
+      `http://192.168.1.50:3000/api/agent/jobs/${first.job.id}/claim`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...bearer },
+        body: JSON.stringify({ agent_name: 'agent-a', lease_seconds: 120 }),
+      },
+    );
+    expect(claim.status).toBe(200);
+
+    // 认领中的作业正在被处理，新记录必须另起一个 pending 作业，
+    // 否则 webhook 只会把一个无法再认领的作业推给 Agent（409）。
+    const second = enqueueAgentJob(ctx.db, {
+      jobType: 'reduce',
+      triggerSource: 'capture',
+      nowIso: '2026-12-09T10:01:00+08:00',
+    });
+    expect(second.deduplicated).toBe(false);
+    expect(second.job.id).not.toBe(first.job.id);
+    expect(second.job.status).toBe('pending');
+
+    const nullBody = await ctx.app.request(
+      `http://192.168.1.50:3000/api/agent/jobs/${second.job.id}/claim`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...bearer },
+        body: 'null',
+      },
+    );
+    expect(nullBody.status).toBe(400);
+
+    ctx.db.close();
+  });
+
   it('exposes Streamable HTTP MCP (/api/mcp) covering full workflow', async () => {
     const ctx = setupExternalApp();
     const headers = {
@@ -486,6 +529,22 @@ describe('External agent hosting parity, MCP, and webhook', () => {
       ((await ctxRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text,
     ) as { pending_logs: Array<{ id: number }> };
     expect(ctxData.pending_logs.some((l) => l.id === addData.log.id)).toBe(true);
+
+    // 小数 limit 不应让整个 JSON-RPC 请求崩成 500（SQLite 的 LIMIT 只收整数）
+    const floatLimitRes = await mcpCall({
+      jsonrpc: '2.0',
+      id: 41,
+      method: 'tools/call',
+      params: { name: 'minday_get_context', arguments: { log_limit: 1.5 } },
+    });
+    expect(floatLimitRes.status).toBe(200);
+    const floatSearchRes = await mcpCall({
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'tools/call',
+      params: { name: 'minday_search_logs', arguments: { limit: 2.5, offset: 0.5 } },
+    });
+    expect(floatSearchRes.status).toBe(200);
 
     const patchRes = await mcpCall({
       jsonrpc: '2.0',

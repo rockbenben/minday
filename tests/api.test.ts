@@ -163,16 +163,20 @@ describe('REST API integration', () => {
       { method: 'POST', headers: { cookie } },
     );
 
-    // Dual-write complete & restore
+    // Dual-write complete & restore；焦点与打捞标记要能原样带回，撤销才算真撤销
+    db.prepare(`UPDATE tasks SET zombie_reason = '搁置太久' WHERE id = 't_101'`).run();
     const actRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ action: 'complete' }),
     });
     expect(actRes.status).toBe(200);
-    const actJson = (await actRes.json()) as { task: { status: string; is_focus: number } };
+    const actJson = (await actRes.json()) as {
+      task: { status: string; is_focus: number; zombie_reason: string | null };
+    };
     expect(actJson.task.status).toBe('done');
-    expect(actJson.task.is_focus).toBe(0);
+    expect(actJson.task.is_focus).toBe(1);
+    expect(actJson.task.zombie_reason).toBe('搁置太久');
 
     const restoreRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
       method: 'POST',
@@ -180,6 +184,14 @@ describe('REST API integration', () => {
       body: JSON.stringify({ action: 'restore' }),
     });
     expect(restoreRes.status).toBe(200);
+    const restoredDash = (await (
+      await app.request('http://127.0.0.1:3000/api/dashboard', { headers: { cookie } })
+    ).json()) as {
+      focus_tasks: Array<{ id: string }>;
+      zombie_tasks: Array<{ id: string; zombie_reason: string | null }>;
+    };
+    expect(restoredDash.focus_tasks.some((t) => t.id === 't_101')).toBe(true);
+    expect(restoredDash.zombie_tasks.find((t) => t.id === 't_101')?.zombie_reason).toBe('搁置太久');
 
     const quickLogs = db
       .prepare(`SELECT content, process_status FROM raw_logs WHERE source = 'quick_action' ORDER BY id ASC`)

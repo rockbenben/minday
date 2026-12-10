@@ -239,11 +239,14 @@ export function AiSettingsSection({
   };
 
   const movedOriginWithMask = (() => {
+    if (!rec.baseUrl || !rec.apiKey.startsWith('••••')) return false;
+    const nextOrigin = originOf(rec.baseUrl);
+    if (!nextOrigin) return false;
     const prevUrl = stored.endpoints[draft.activeProviderId]?.baseUrl;
-    if (!prevUrl || !rec.baseUrl) return false;
-    const o1 = originOf(prevUrl);
-    const o2 = originOf(rec.baseUrl);
-    return Boolean(o1 && o2 && o1 !== o2 && rec.apiKey.startsWith('••••'));
+    const prevOrigin = prevUrl ? originOf(prevUrl) : '';
+    if (prevOrigin) return prevOrigin !== nextOrigin;
+    // 自定义端点改地址会换 id：没有任何已存端点与新地址同源时，保存会清空密钥
+    return !Object.values(stored.endpoints).some((ep) => originOf(ep.baseUrl) === nextOrigin);
   })();
 
   const selectorGroups = PRESET_GROUPS.map((g) => ({

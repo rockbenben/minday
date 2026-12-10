@@ -178,7 +178,11 @@ function Workbench() {
   };
 
   const handleDismissReview = async (id: number) => {
-    await api.markReviewRead(id);
+    try {
+      await api.markReviewRead(id);
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    }
     await fetchDashboard();
   };
 
@@ -306,7 +310,13 @@ function Workbench() {
             onClick={() => {
               const target = undoItem;
               setUndoItem(null);
-              void api.taskAction(target.taskId, 'restore').then(fetchDashboard);
+              void api
+                .taskAction(target.taskId, 'restore')
+                .then(fetchDashboard)
+                .catch((err) => {
+                  msgApi.error(`撤销失败：${(err as Error).message}`);
+                  void fetchDashboard();
+                });
             }}
           >
             撤销

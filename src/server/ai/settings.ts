@@ -145,11 +145,28 @@ export function mergeEndpoint(incoming: AiEndpoint, stored: AiEndpoint | undefin
   };
 }
 
+/**
+ * 自定义端点的 id 跟着 URL 走（custom:<url>），改个路径就会换 id。
+ * 新 id 在库里查不到旧记录时，退回同源记录，避免只是补 /chat/completions
+ * 就把 API Key 清空；跨源照样由 mergeEndpoint 的 sameOrigin 拦下。
+ */
+function findStoredEndpointForMerge(
+  stored: AiConfigStore,
+  id: string,
+  incoming: AiEndpoint,
+): AiEndpoint | undefined {
+  const direct = stored.endpoints[id];
+  if (direct) return direct;
+  const origin = originOf(incoming.baseUrl);
+  if (!origin) return undefined;
+  return Object.values(stored.endpoints).find((ep) => originOf(ep.baseUrl) === origin);
+}
+
 export function mergeAiConfig(incoming: AiConfigStore, stored: AiConfigStore): AiConfigStore {
   const endpoints: Record<string, AiEndpoint> = {};
   for (const [id, ep] of Object.entries(incoming.endpoints ?? {})) {
     if (!ep || typeof ep !== 'object') continue;
-    endpoints[id] = mergeEndpoint(ep, stored.endpoints[id]);
+    endpoints[id] = mergeEndpoint(ep, findStoredEndpointForMerge(stored, id, ep));
   }
   return {
     activeProviderId: incoming.activeProviderId || stored.activeProviderId,

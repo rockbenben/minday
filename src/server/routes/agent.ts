@@ -91,7 +91,11 @@ export function createAgentRoutes(
     let body: { agent_name?: unknown; lease_seconds?: unknown } = {};
     try {
       const text = await c.req.text();
-      if (text.trim()) body = JSON.parse(text) as { agent_name?: unknown; lease_seconds?: unknown };
+      const parsed: unknown = text.trim() ? JSON.parse(text) : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+      }
+      body = parsed as { agent_name?: unknown; lease_seconds?: unknown };
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
@@ -143,7 +147,11 @@ export function createAgentRoutes(
     let body: { error_detail?: unknown } = {};
     try {
       const text = await c.req.text();
-      if (text.trim()) body = JSON.parse(text) as { error_detail?: unknown };
+      const parsed: unknown = text.trim() ? JSON.parse(text) : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+      }
+      body = parsed as { error_detail?: unknown };
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
