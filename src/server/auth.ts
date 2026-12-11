@@ -81,14 +81,28 @@ export function clearSessionCookie(c: Context): void {
   deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
 }
 
+const MAX_TRACKED_IPS = 512;
+// 换头/换源 IP 也换不掉的总量闸门：即便调用方能自选限流键，整个窗口内的失败总数仍然封顶。
+const GLOBAL_MAX_FAILURES = 20;
+
 export class LoginRateLimiter {
   private readonly maxAttempts: number;
   private readonly windowMs: number;
   private readonly attempts = new Map<string, number[]>();
+  private readonly globalFailures: number[] = [];
 
   constructor(maxAttempts = 5, windowMs = 60_000) {
     this.maxAttempts = maxAttempts;
     this.windowMs = windowMs;
+  }
+
+  /** 防爆破的键来自请求头，被刷时不能让 Map 无界增长：超过阈值就清掉整张过期的表 */
+  private sweep(now: number): void {
+    for (const [key, list] of this.attempts) {
+      if (list.every((t) => now - t >= this.windowMs)) {
+        this.attempts.delete(key);
+      }
+    }
   }
 
   private prune(ip: string, now: number): number[] {
@@ -102,6 +116,19 @@ export class LoginRateLimiter {
   }
 
   check(ip: string, now: number = Date.now()): { allowed: boolean; retryAfterSec: number } {
+    if (this.attempts.size > MAX_TRACKED_IPS) {
+      this.sweep(now);
+    }
+    while (this.globalFailures.length > 0 && now - this.globalFailures[0]! >= this.windowMs) {
+      this.globalFailures.shift();
+    }
+    if (this.globalFailures.length >= GLOBAL_MAX_FAILURES) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((this.windowMs - (now - this.globalFailures[0]!)) / 1000),
+      );
+      return { allowed: false, retryAfterSec };
+    }
     const list = this.prune(ip, now);
     if (list.length < this.maxAttempts) {
       return { allowed: true, retryAfterSec: 0 };
@@ -115,6 +142,7 @@ export class LoginRateLimiter {
     const list = this.prune(ip, now);
     list.push(now);
     this.attempts.set(ip, list);
+    this.globalFailures.push(now);
   }
 
   reset(ip: string): void {
@@ -124,8 +152,15 @@ export class LoginRateLimiter {
 
 export function getClientIp(c: Context, env: NodeJS.ProcessEnv = process.env): string {
   if (env.TRUST_PROXY !== '0') {
-    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
-    if (forwarded) return forwarded;
+    // 只信最近一跳：反向代理会把真实来源追加到 X-Forwarded-For 末尾，取最左一跳
+    // 等于把限流键交给调用方自己填，5 次/分钟的防爆破可以被随意换头绕过。
+    const hops = c.req
+      .header('x-forwarded-for')
+      ?.split(',')
+      .map((hop) => hop.trim())
+      .filter(Boolean);
+    const nearest = hops?.[hops.length - 1];
+    if (nearest) return nearest;
     const realIp = c.req.header('x-real-ip')?.trim();
     if (realIp) return realIp;
   }

@@ -77,6 +77,9 @@ export function createSettingsRoutes(
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+    }
 
     const cronPairs: Array<[string, string | undefined, string]> = [
       ['cron_morning', body.cronMorning, '晨间简报 Cron'],
@@ -147,6 +150,9 @@ export function createSettingsRoutes(
       body = (await c.req.json()) as { providerId?: unknown; endpoint?: unknown };
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
+    }
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 
     if (!body.endpoint || typeof body.endpoint !== 'object') {

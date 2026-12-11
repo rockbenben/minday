@@ -308,7 +308,7 @@ export const ReviewerResponseSchema = z.object({
 
 **自托管安全与局域网兼容铁律**：
 * **局域网 HTTP Cookie 兼容**：签发 `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` 会话 Cookie 时，**仅在请求本身为 HTTPS 或含 `X-Forwarded-Proto: https` 时才附加 `Secure` 属性**（严禁仅因 `NODE_ENV=production` 强加 `Secure`，确保 NAS / 家用服务器通过 `http://192.168.x.x:3000` 直连时登录态正常保存）。
-* **防爆破与时序保护**：`POST /api/auth/login` 使用 `crypto.timingSafeEqual` 比对密码，并内置按 IP 内存限流（每分钟最多 5 次失败尝试，超限返回 `429`）。
+* **防爆破与时序保护**：`POST /api/auth/login` 使用 `crypto.timingSafeEqual` 比对密码，并内置按 IP 内存限流（每分钟最多 5 次失败尝试，超限返回 `429`）。限流键取 `X-Forwarded-For` 的**最近一跳**（代理追加的真实来源），并在同一窗口内以 20 次失败做全局兜底——即使调用方自带伪造来源头，也无法无限猜密码。
 * **脱敏与跨主机防泄密（对齐 `035-shiye`）**：`GET /api/settings` 密钥统一打码为 `••••` + 后四位（8 字符以内的密钥只显示 `••••`）；`PUT /api/settings` 与 `POST /api/settings/ai/test` 收到原打码串且该槽位 `origin` 未变时沿用库内真密钥；若同一槽位 `origin` 被改往另一台主机且未重填明文密钥，自动清空密钥防外泄；若库内无真值却收到 `••••` 打码串，按空串处理，绝不把星号落盘。
 * **外部快捷捕获（`POST /api/logs`）**：同时支持 Web Cookie 或 `Authorization: Bearer <api_token>`，方便浏览器书签小工具、iOS 快捷指令或命令行一键写入。
 

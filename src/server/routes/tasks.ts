@@ -19,6 +19,9 @@ export function createTaskRoutes(
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+    }
 
     const parsed = TaskActionSchema.safeParse(body.action);
     if (!parsed.success) {

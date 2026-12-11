@@ -573,4 +573,82 @@ describe('REST API integration', () => {
 
     db.close();
   });
+
+  it('keys login throttling to the nearest proxy hop and answers JSON null bodies with 400', async () => {
+    // 代理会把自己的来源追加到 X-Forwarded-For 末尾：客户端自带的左侧值不该决定限流键。
+    {
+      const { db, app } = createTestContext();
+      for (let i = 0; i < 5; i++) {
+        const bad = await app.request('http://192.168.1.30:3000/api/auth/login', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-forwarded-for': `1.1.1.${i}, 203.0.113.5`,
+          },
+          body: JSON.stringify({ password: 'wrong' }),
+        });
+        expect(bad.status).toBe(401);
+      }
+      const spoofed = await app.request('http://192.168.1.30:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '9.9.9.9, 203.0.113.5' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      expect(spoofed.status).toBe(429);
+      db.close();
+    }
+
+    // 每一发都换一个新来源头，窗口内的失败总数仍然封顶。
+    {
+      const { db, app } = createTestContext();
+      for (let i = 0; i < 20; i++) {
+        const bad = await app.request('http://192.168.1.30:3000/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-for': `198.51.100.${i}` },
+          body: JSON.stringify({ password: `wrong-${i}` }),
+        });
+        expect(bad.status).toBe(401);
+      }
+      const burst = await app.request('http://192.168.1.30:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.200' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      expect(burst.status).toBe(429);
+      db.close();
+    }
+
+    // 合法 JSON `null` 曾让 body.xxx 抛 TypeError 变成 500，应回到 400。
+    {
+      const { db, app } = createTestContext();
+      const apiToken = getSetting(db, 'api_token')!;
+      const nullCapture = await app.request('http://127.0.0.1:3000/api/logs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiToken}` },
+        body: 'null',
+      });
+      expect(nullCapture.status).toBe(400);
+
+      const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+      const cases: Array<[string, string]> = [
+        ['/api/settings', 'PUT'],
+        ['/api/tasks/t_missing/action', 'POST'],
+        ['/api/reviews/trigger', 'POST'],
+      ];
+      for (const [path, method] of cases) {
+        const res = await app.request(`http://127.0.0.1:3000${path}`, {
+          method,
+          headers: { 'content-type': 'application/json', cookie },
+          body: 'null',
+        });
+        expect(res.status).toBe(400);
+      }
+      db.close();
+    }
+  });
 });
