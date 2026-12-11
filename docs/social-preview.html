@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>minday · social preview 1280×640</title>
+<!--
+  minday 的社交预览图源文件。1280×640 视口截图即为 docs/social-preview.png。
+
+  设计思路：左栏明确 minday 是什么（随手写一句，AI 拆成待办与记忆；单容器自托管、30+ 模型直连、支持外部 Agent），
+  右栏还原真实深色工作台闭环：纯文本捕获框 -> AI 语义分流（今日焦点卡片 / AI 记忆 / 未建待办）-> 次日晨间定调简报卡。
+  纯本地字体（MiSans / Noto Sans SC / HarmonyOS Sans / Microsoft YaHei UI），零外部网络请求。
+-->
+<style>
+  :root {
+    --bg: #09090b;
+    --frame: #0d0d10;
+    --surface: #141417;
+    --border: #27272a;
+    --border-strong: #323238;
+    --text: #f4f4f5;
+    --text-2: #d4d4d8;
+    --muted: #a1a1aa;
+    --dim: #71717a;
+    --emerald: #34d399;
+    --emerald-solid: #10b981;
+    --amber: #fbbf24;
+    --sky: #7dd3fc;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+  }
+
+  body {
+    width: 1280px;
+    height: 640px;
+    overflow: hidden;
+    color: var(--text);
+    font-family: "MiSans", "Noto Sans SC", "HarmonyOS Sans", "Microsoft YaHei UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  .card {
+    position: relative;
+    width: 1280px;
+    height: 640px;
+    padding: 44px 56px;
+    background:
+      radial-gradient(640px 460px at 78% 50%, rgba(16, 185, 129, 0.11), transparent 72%),
+      var(--bg);
+    display: grid;
+    grid-template-columns: 452px 1fr;
+    column-gap: 48px;
+    align-items: stretch;
+  }
+
+  /* ---------- 左栏：产品定位与架构事实 ---------- */
+  .pitch {
+    height: 552px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .brand-icon {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    display: block;
+  }
+
+  .wordmark {
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    color: var(--text);
+  }
+
+  .hero {
+    margin: 0;
+  }
+
+  .headline {
+    margin: 0;
+    font-size: 46px;
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+
+  .headline-line {
+    display: block;
+  }
+
+  .subtitle {
+    margin: 22px 0 0;
+    font-size: 19.5px;
+    font-weight: 400;
+    line-height: 1.65;
+    color: var(--muted);
+  }
+
+  .subtitle-line {
+    display: block;
+  }
+
+  .specs {
+    border-top: 1px solid #222226;
+    padding-top: 20px;
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .spec-title {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: #e4e4e7;
+  }
+
+  .spec-desc {
+    margin-top: 3px;
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--dim);
+  }
+
+  /* ---------- 右栏：真实 minday 工作台闭环 ---------- */
+  .workbench {
+    height: 552px;
+    border-radius: 20px;
+    border: 1px solid var(--border);
+    background: var(--frame);
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    box-shadow:
+      0 24px 64px rgba(0, 0, 0, 0.58),
+      inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  /* Block 1: CaptureBox */
+  .capture-box {
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    padding: 16px 18px 14px;
+  }
+
+  .capture-input {
+    margin: 0;
+    font-size: 16.5px;
+    line-height: 1.58;
+    color: var(--text);
+  }
+
+  .caret {
+    display: inline-block;
+    width: 2px;
+    height: 17px;
+    margin-left: 2px;
+    vertical-align: -3px;
+    border-radius: 1px;
+    background: var(--emerald);
+  }
+
+  .capture-bar {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .capture-hint {
+    font-size: 12.5px;
+    line-height: 1.3;
+    color: var(--dim);
+  }
+
+  .capture-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 13px;
+    border-radius: 8px;
+    background: var(--emerald-solid);
+    color: #052e16;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .capture-cta svg {
+    width: 13px;
+    height: 13px;
+    display: block;
+    flex: none;
+  }
+
+  /* Flow Divider */
+  .flow-divider {
+    margin: 12px 0;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .flow-line {
+    flex: 1;
+    height: 1px;
+    background: #222227;
+  }
+
+  .flow-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    color: #8e8e98;
+    white-space: nowrap;
+  }
+
+  .flow-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--emerald);
+    flex: none;
+  }
+
+  /* Block 2: Semantic Triage Output */
+  .triage-group {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .focus-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 17px 18px;
+  }
+
+  .focus-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .focus-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .task-title {
+    margin: 0;
+    font-size: 18.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text);
+  }
+
+  .due-badge {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.34);
+    color: var(--amber);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  .focus-tag {
+    flex: none;
+    font-size: 12px;
+    line-height: 1.2;
+    color: var(--dim);
+    white-space: nowrap;
+  }
+
+  .actions {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 31px;
+    padding: 0 11px;
+    border-radius: 6px;
+    border: 1px solid #3f3f46;
+    font-size: 12.5px;
+    line-height: 1;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+
+  .btn svg {
+    width: 13px;
+    height: 13px;
+    display: block;
+    flex: none;
+  }
+
+  .btn.primary {
+    border-color: rgba(52, 211, 153, 0.48);
+    background: rgba(52, 211, 153, 0.08);
+    color: var(--emerald);
+  }
+
+  .btn.quiet {
+    border-color: transparent;
+    padding: 0 6px;
+    color: var(--muted);
+  }
+
+  .btn.quiet-dim {
+    border-color: transparent;
+    padding: 0 6px;
+    color: var(--dim);
+  }
+
+  .triage-row {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 12px;
+  }
+
+  .memory-card {
+    background: rgba(56, 189, 248, 0.05);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    border-radius: 12px;
+    padding: 13px 16px;
+  }
+
+  .noop-card {
+    background: rgba(20, 20, 23, 0.65);
+    border: 1px dashed #34343c;
+    border-radius: 12px;
+    padding: 13px 16px;
+  }
+
+  .mini-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mini-label-sky {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--sky);
+  }
+
+  .mini-label-noop {
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: #8e8e98;
+  }
+
+  .mini-meta {
+    font-size: 11.5px;
+    line-height: 1.2;
+    color: var(--dim);
+    white-space: nowrap;
+  }
+
+  .mini-text {
+    margin: 7px 0 0;
+    font-size: 14px;
+    line-height: 1.45;
+    color: #e4e4e7;
+  }
+
+  .noop-card .mini-text {
+    color: #90909a;
+  }
+
+  /* Block 3: ReviewBanner */
+  .review-card {
+    margin-top: auto;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.11) 0%, rgba(6, 78, 59, 0.16) 100%);
+    border: 1px solid rgba(52, 211, 153, 0.30);
+    border-radius: 14px;
+    padding: 16px 18px;
+  }
+
+  .review-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .review-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .review-tag {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    color: #6ee7b7;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .review-time {
+    font-size: 12.5px;
+    line-height: 1.2;
+    color: #8e8e98;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .review-dismiss {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12.5px;
+    line-height: 1.2;
+    color: #8e8e98;
+    white-space: nowrap;
+  }
+
+  .review-dismiss svg {
+    width: 13px;
+    height: 13px;
+    display: block;
+  }
+
+  .review-body {
+    margin: 10px 0 0;
+    font-size: 15px;
+    line-height: 1.62;
+    color: #e4e4e7;
+  }
+</style>
+</head>
+<body>
+<main class="card" data-ready="1">
+  <section class="pitch">
+    <header class="brand">
+      <svg class="brand-icon" viewBox="0 0 128 128" aria-hidden="true">
+        <rect width="128" height="128" rx="28" fill="#141417"/>
+        <rect x="8" y="8" width="112" height="112" rx="22" fill="none" stroke="#27272a" stroke-width="2"/>
+        <path d="M34 52h52" stroke="#e4e4e7" stroke-width="11" stroke-linecap="round" fill="none"/>
+        <path d="M34 78h26" stroke="#71717a" stroke-width="11" stroke-linecap="round" fill="none"/>
+        <circle cx="88" cy="78" r="11" fill="#34d399"/>
+      </svg>
+      <span class="wordmark">minday</span>
+    </header>
+
+    <div class="hero">
+      <h1 class="headline">
+        <span class="headline-line">随手写一句，</span>
+        <span class="headline-line">AI 拆成待办与记忆</span>
+      </h1>
+      <p class="subtitle">
+        <span class="subtitle-line">不填表单、不挑标签，吐槽也不硬造待办。</span>
+        <span class="subtitle-line">该回头看的事，会在合适的时候递回眼前。</span>
+      </p>
+    </div>
+
+    <footer class="specs">
+      <div>
+        <div class="spec-title">单容器自托管</div>
+        <div class="spec-desc">数据在本地 app.db</div>
+      </div>
+      <div>
+        <div class="spec-title">30+ 模型直连</div>
+        <div class="spec-desc">云端或本地 Ollama</div>
+      </div>
+      <div>
+        <div class="spec-title">支持外部 Agent</div>
+        <div class="spec-desc">MCP 与 REST 零额度</div>
+      </div>
+    </footer>
+  </section>
+
+  <section class="workbench" aria-label="minday 工作台闭环">
+    <div class="capture-box">
+      <p class="capture-input">明天给客户发 Q4 续约合同；最近晚上在备考，<br>这周别排满；今天开会真耗电。<span class="caret" aria-hidden="true"></span></p>
+      <div class="capture-bar">
+        <span class="capture-hint">纯文本流，无需表单、标签与日期选择</span>
+        <span class="capture-cta">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4Z"/></svg>
+          记下
+        </span>
+      </div>
+    </div>
+
+    <div class="flow-divider">
+      <span class="flow-line"></span>
+      <span class="flow-badge"><span class="flow-dot"></span>AI 语义分流</span>
+      <span class="flow-line"></span>
+    </div>
+
+    <div class="triage-group">
+      <article class="focus-card">
+        <div class="focus-head">
+          <div class="focus-left">
+            <h2 class="task-title">给客户发 Q4 续约合同</h2>
+            <span class="due-badge">明天到期</span>
+          </div>
+          <span class="focus-tag">今日焦点</span>
+        </div>
+        <div class="actions">
+          <span class="btn primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            完成
+          </span>
+          <span class="btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            推迟3天
+          </span>
+          <span class="btn quiet">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            放弃
+          </span>
+          <span class="btn quiet-dim">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>
+            误识别
+          </span>
+        </div>
+      </article>
+
+      <div class="triage-row">
+        <div class="memory-card">
+          <div class="mini-head">
+            <span class="mini-label-sky">AI 记忆</span>
+            <span class="mini-meta">参与后续回顾</span>
+          </div>
+          <p class="mini-text">最近晚上在备考，这周别排满</p>
+        </div>
+        <div class="noop-card">
+          <div class="mini-head">
+            <span class="mini-label-noop">未建待办</span>
+            <span class="mini-meta">仅留记录流</span>
+          </div>
+          <p class="mini-text">今天开会真耗电</p>
+        </div>
+      </div>
+    </div>
+
+    <article class="review-card">
+      <div class="review-head">
+        <div class="review-meta">
+          <span class="review-tag">晨间定调</span>
+          <span class="review-time">次日 09:00</span>
+        </div>
+        <span class="review-dismiss">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+          收起已读
+        </span>
+      </div>
+      <p class="review-body">早上好：今天先发 Q4 续约合同；<br>记得你晚上还要备考，其余不急的先往后放。</p>
+    </article>
+  </section>
+</main>
+</body>
+</html>
