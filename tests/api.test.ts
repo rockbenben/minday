@@ -341,7 +341,7 @@ describe('REST API integration', () => {
     expect(afterReview.daily_brief).toBe('今日先处理核心评审项');
     expect(afterReview.daily_brief_at).toBe(timeCtx.iso);
 
-    // Clearing daily_brief via patch writes '' in settings; dashboard must expose null, not ''
+    // 清空 daily_brief 时 settings 写 '' 并把 daily_brief_at 清空；dashboard 需原样反映（brief 为 ''、时间戳为 null）
     const clearRes = await app.request('http://127.0.0.1:3000/api/agent/patch', {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...bearer },
@@ -549,7 +549,7 @@ describe('REST API integration', () => {
     expect(loginRes.status).toBe(200);
     expect((loginRes.headers.get('set-cookie') ?? '').toLowerCase()).not.toContain('; secure');
 
-    // CORS preflight & Bearer response on /api/mcp
+    // CORS preflight on /api/mcp 与 /api/agent/jobs 的 Bearer 响应都不带 credentials
     const preflight = await strictApp.request('http://192.168.1.20:3000/api/mcp', {
       method: 'OPTIONS',
       headers: { origin: 'http://192.168.1.99:5173' },

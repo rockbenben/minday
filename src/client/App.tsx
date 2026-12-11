@@ -77,7 +77,7 @@ function Workbench() {
     return () => window.removeEventListener('online', onOnline);
   }, [authState, checkAuth]);
 
-  // 仅当内置 API 模式下队列有待整理或正在处理时开启 2s 按需短轮询
+  // 队列正在处理，或内置 API 模式下有积压待整理时，开启 2s 按需短轮询
   useEffect(() => {
     if (authState !== 'ready' || !dashboard) return;
     const active =

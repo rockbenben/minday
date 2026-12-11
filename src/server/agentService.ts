@@ -56,7 +56,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 ### 方式 B：REST API
 1. \`GET /api/agent/jobs\`：检查是否有待处理作业（\`pending_logs_count\` 与 \`jobs\` 队列，无活可直接退出省额度）。
 2. \`POST /api/agent/jobs/:id/claim\`：可选抢占租约（防止多个 Agent 并发重复整理）。
-3. \`GET /api/agent/context\`：读取完整上下文（支持 \`from=YYYY-MM-DD\`、\`to=YYYY-MM-DD\`、\`include_archived=1\`、\`log_limit=50..200\`）。
+3. \`GET /api/agent/context\`：读取完整上下文（支持 \`from=YYYY-MM-DD\`、\`to=YYYY-MM-DD\`、\`include_archived=1\`、\`log_limit=1..200\`（默认 50））。
 4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
 5. \`POST /api/agent/review\`：向 Web 页面顶部简报卡写入回顾（\`review_type\`: \`morning | evening | salvage | summary\`）。
 6. \`POST /api/logs\` & \`GET /api/logs\`：写入新记录或分页检索不可变原始记录流（支持 \`from\`, \`to\`, \`status\`, \`q\`, \`limit\`, \`offset\`）。
@@ -64,6 +64,13 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 8. \`GET /api/agent/memories\` / \`POST /api/agent/memories/:id/archive|restore\`：管理个人背景记忆。
 9. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`）。
 10. \`GET /api/agent/skill\`：导出即用 \`SKILL.md\`。
+
+### 方式 C：Webhook 唤醒（可选）
+
+在设置里填好「Agent 唤醒 Webhook URL」与 Secret 后，系统会在新记录待整理、定时回顾到点或手动触发时 POST 一次唤醒请求：
+- 请求体：\`{ event, job, pending_logs_count, public_url, timestamp }\`；\`event\` 取 \`logs.pending\` / \`cron.morning|evening|salvage\` / \`manual.reduce\` / \`manual.<review_type>\`。
+- 请求头：\`Authorization: Bearer <webhookSecret>\` 与 \`x-minday-signature: sha256=<hex>\`，其中 \`<hex> = HMAC-SHA256(webhookSecret, 原始请求体)\`。
+- 收到后先校验签名，再拉取 \`GET /api/agent/jobs\`；投递只发一次、10 秒超时且不重试，没收到唤醒不影响轮询。
 
 ---
 
@@ -104,7 +111,7 @@ Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`
 ## Connection Options
 
 1. **MCP (Preferred)**: Configure Streamable HTTP MCP endpoint \`${cleanBase}/api/mcp\` with header \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`.
-2. **REST API**: Call \`GET ${cleanBase}/api/agent/guide\` for full JSON schemas and prompt rules.
+2. **REST API**: Call \`GET ${cleanBase}/api/agent/guide\` for the full protocol, Patch Ops rules and prompt rules.
 
 ## Standard Heartbeat / Poll Routine
 
@@ -567,8 +574,9 @@ export function executeTaskAction(
   let logId = 0;
   inTransaction(db, () => {
     // 关闭任务时不抹掉 is_focus / zombie_reason：这两个标记决定任务出现在
-    // 「今日焦点」还是「长期滞留打捞」，5 秒内撤销要原样带回；看板查询本身
-    // 只取 status='active'，留在关闭态上的标记不会让任务重新露出来。
+    // 「今日焦点」还是「长期滞留打捞」，5 秒内撤销要原样带回。看板的焦点/
+    // 打捞/活跃三条查询都带 status='active'，完成、搁置与归档查询不看这两个标记，
+    // 所以留在关闭态上的标记不会让任务重新露出来。
     db.prepare(
       `UPDATE tasks
        SET status = ?,

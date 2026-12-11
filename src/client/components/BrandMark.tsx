@@ -1,5 +1,5 @@
 interface BrandMarkProps {
-  /** 渲染边长（px）。顶栏用 19，登录页 18，PWA 图标 28。 */
+  /** 渲染边长（px）。顶栏用 19；登录页与离线提示页用 18。 */
   size?: number;
   className?: string;
 }

@@ -4,7 +4,7 @@ export interface TimeContext {
   tz: string;
   date: string;       // YYYY-MM-DD in local tz
   dateTime: string;   // YYYY-MM-DD HH:mm in local tz
-  iso: string;        // YYYY-MM-DDTHH:mm:ss+08:00
+  iso: string;        // YYYY-MM-DDTHH:mm:ss±HH:mm（本地时区偏移）
   weekday: string;    // 星期一..星期日
   promptLine: string; // 当前本地时间：...
 }

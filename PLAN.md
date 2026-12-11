@@ -1,6 +1,6 @@
 # 项目开发规范（V3）：AI-Native 流式记录与主动回顾系统
 
-> **文档用途**：本规范直接作为 PRD 与技术设计文档交给 AI 编程 Agent（Antigravity）分阶段实施。系统定位为**单 Docker 容器自托管、Web 页面即记即看闭环、复用 `web-tools-by-ai` 上游 Provider 目录、AI 增量整理与页面主动简报**的个人助理。
+> **文档用途**：本规范是 minday 的 PRD 与技术设计文档，记录产品原则、数据模型、AI 流水线与界面取舍。系统定位为**单 Docker 容器自托管、Web 页面即记即看闭环、复用 `web-tools-by-ai` 上游 Provider 目录、AI 增量整理与页面主动简报**的个人助理。
 
 ---
 
@@ -33,7 +33,7 @@
 | **运行时与容器** | **Node.js 24 LTS（`node:24-bookworm-slim`）** | 原生内置稳定 `node:sqlite`、`fetch` 与 `crypto`，无需 `--experimental-sqlite` 标志，无原生编译链负担。 |
 | **服务端框架** | **Hono + `@hono/node-server` + TypeScript** | 轻量单进程，统一托管 REST API、前端静态产物与后台定时回顾任务。 |
 | **数据库层** | **Node 内置 `node:sqlite`（`DatabaseSync`）** | **零第三方包**（替代 Drizzle + `@libsql/client` / `better-sqlite3`）；单进程同步 `BEGIN IMMEDIATE` 事务天然规避异步连接交错竞态，采用 `MIGRATIONS[]` 数组下标增量迁移。 |
-| **AI 目录与请求** | **`web-tools-by-ai` 同步目录 + 原生 `fetch` + Zod** | **移除 `openai` SDK**；直接消费上游生成的 `providerCatalog.generated.ts`，服务端 80 行原生 `fetch` 同时支持 `openai` 兼容协议与 `anthropic` 原生协议，并完整对接逐 SKU `thinkingWire`。 |
+| **AI 目录与请求** | **`web-tools-by-ai` 同步目录 + 原生 `fetch` + Zod** | **移除 `openai` SDK**；直接消费上游生成的 `providerCatalog.generated.ts`，服务端原生 `fetch` 同时支持 `openai` 兼容协议与 `anthropic` 原生协议，并完整对接逐 SKU `thinkingWire`。 |
 | **定时调度** | **`croner`** | **替代 `node-cron`**：零子依赖，原生内置 `{ timezone: TZ, protect: true }` 时区与防重入保护及表达式校验。 |
 | **前端界面** | **React 19 + Vite + Ant Design 6 + Tailwind CSS v4** | 与 `web-tools-by-ai` / `035-shiye` 生态对齐：用 `antd`（`darkAlgorithm` 深色主题）承载服务商预置芯片、`AutoComplete` 模型候选、抽屉与撤销条，主看板保持极简流式布局；支持 PWA。 |
 | **可选外部提醒** | **原生 `fetch` 单向推送（0 依赖）** | **移除 `grammy` 长轮询重依赖**；页面内简报卡已构成完整闭环，可选配 Webhook / Bark / Telegram `sendMessage` 仅在生成非静默简报时发一次 HTTP POST 提醒。 |
@@ -44,11 +44,8 @@
 
 ### 3.1 同步接入方式
 
-* **上游单一事实源**：`D:/Backup/Libraries/Documents/GitHub/tools/web-tools-by-ai`（`src/app/lib/translation/registry.ts`）。
-* **消费方登记**：在上游 `scripts/sync-provider-catalog.ts` 的 `CONSUMERS` 数组中登记本仓路径：
-  ```ts
-  "D:/Backup/Libraries/Documents/GitHub/Projects/365/051/src/shared/providerCatalog.generated.ts"
-  ```
+* **上游单一事实源**：`web-tools-by-ai` 仓的 Provider registry（`src/app/lib/translation/registry.ts`）。
+* **消费方登记**：在上游 `scripts/sync-provider-catalog.ts` 的 `CONSUMERS` 数组里登记本仓生成物路径 `<minday>/src/shared/providerCatalog.generated.ts`，执行 `yarn sync:providers` 后把产物提交进本仓。
 * **独立构建原则**：上游执行 `yarn sync:providers` 后生成的文件直接提交进本仓 Git。**Docker 构建直接读取仓内 `src/shared/providerCatalog.generated.ts`**，不依赖宿主机存在上游目录，确保任意环境 `docker compose up -d --build` 自包含可用。生成物严禁手改。
 
 ### 3.2 协议适配与目录消费规则
@@ -60,12 +57,12 @@
    * 因请求均由容器内 Node 服务端发出，不受浏览器 CORS 限制（无需关注 `directBlocked` 浏览器中转标记）。
 
 2. **思考档位（`thinkingWire` / `thinkingWireIf`）后台低延迟策略**：
-   * 完整解析目录中的 SKU `thinkingWire`、provider 级 `thinkingWireIf`（取首个正则匹配，不跨档继承）、`canDisableThinking`、`thinkingLevels` 与 `effortLevels`。
-   * **默认档位策略**：流式整理与回顾属于高频后台结构化任务，首次选中支持思考的模型时，若 `canDisableThinking === true` 默认设为 `'off'`（显式发送厂商关闭载荷，避免混合推理模型默认开启深度思考拖慢 10 倍响应并额外消耗思考 Token）；若 `canDisableThinking === false`（如 Gemini 3/4 系列）则自动钳到最低档 `'low'`。用户可在设置抽屉手动调整档位。
+   * 完整解析目录中的 SKU `thinkingWire` / `thinkingLevels` / `effortLevels` 与 provider 级 `thinkingWireIf`（取首个正则匹配，不跨档继承）；能否关闭思考由 wire 是否带真正区别于低档的 `off` 载荷推导。
+   * **默认档位策略**：流式整理与回顾属于高频后台结构化任务，首次选中支持思考的模型时，若该模型可关闭思考（wire 带真正的 `off` 载荷）默认设为 `'off'`（显式发送厂商关闭载荷，避免混合推理模型默认开启深度思考拖慢响应并额外消耗思考 Token）；若关不掉（如 Gemini 3/4 系列）则自动钳到最低可用档（通常是 `'low'`）。用户可在设置抽屉手动调整档位。
 
 3. **分厂商槽位存档与安全规则（对齐 `035-shiye`）**：
    * **一家一槽位**：`settings` 表以 `ai_config` JSON 保存 `{ activeProviderId, showCodingPlans, endpoints: Record<providerKey, AiEndpoint> }`（其中本机多独立进程端点与手填自定义地址以 `custom:<normalizedUrl>` 为键）。用户在页面切换不同厂商芯片测试时，**各家已存的 API Key、模型与思考档位独立保留、互不冲掉**。
-   * **预置交互细节**：`gemini-openai` 置顶，已配置过的服务商自动排前排，默认展示前 10 枚芯片，其余收入「更多厂商」；`hidden: true` 的订阅套餐节点（如火山方舟 Coding Plan、阿里百炼 Token Plan）默认隐藏，由设置抽屉底部「显示订阅套餐节点」开关（附官方合规风险说明）控制显隐，但若当前已选中则始终保留可见。
+   * **预置交互细节**：`gemini-openai` 置顶，默认展示前 14 枚芯片（固定目录顺序，切换时不让芯片重排），其余收入「展开全部」，已配置过的芯片带「· 已配」标记；`hidden: true` 的订阅套餐节点（如火山方舟 Coding Plan、阿里百炼 Token Plan）默认隐藏，由设置抽屉底部「显示订阅套餐节点」开关（附官方合规风险说明）控制显隐，但若当前已选中则始终保留可见。
    * **`keyOptional` 免密钥放行**：目录标记 `keyOptional: true`（或本机地址）的服务商允许 API Key 留空，发送请求时不带 `Authorization` 头；对其余厂商校验 API Key 仅含可打印 ASCII（`/[^!-~]/`），提前拦截粘贴带入的中文引号、全角空格或换行并给出直白提示。
    * **Docker 访问宿主机本机模型适配**：`compose.yaml` 默认注入 `extra_hosts: ["host.docker.internal:host-gateway"]`。当服务端检测到容器环境（`IN_DOCKER=1`）且当前地址为 `127.0.0.1` 或 `localhost`（如点选了目录里的 Ollama / LM Studio 预置）时，设置界面直接提示并提供**一键替换为 `host.docker.internal`**，连接失败诊断亦明确指出容器回环地址差异。
 
@@ -95,7 +92,7 @@ PRAGMA foreign_keys = ON;
 | --- | --- | --- |
 | `id` | INTEGER PK AUTOINCREMENT | 自增 ID |
 | `content` | TEXT NOT NULL | 原始自然语言内容（去首尾空白，上限 10,000 字符） |
-| `source` | TEXT NOT NULL | `web` / `api` / `quick_action` |
+| `source` | TEXT NOT NULL | `web` / `api` / `quick_action` / `agent` |
 | `process_status` | TEXT NOT NULL DEFAULT `'pending'` | `pending` / `processed` / `skipped` / `failed` |
 | `ai_summary` | TEXT | AI 执行的简要操作说明（如“新建：给客户发合同”或“纯记录归档”），用于时间线展示 |
 | `error_detail` | TEXT | 若 `process_status = 'failed'`，记录失败原因摘要便于页面排查（成功时置 `NULL`） |
@@ -114,8 +111,8 @@ PRAGMA foreign_keys = ON;
 | `due_date` | TEXT | 明确截止日期（`YYYY-MM-DD`，可空） |
 | `snooze_until` | TEXT | 延后提醒日期（`YYYY-MM-DD`，可空；小于等于本地今日时自动唤醒为 `active`） |
 | `mention_count` | INTEGER NOT NULL DEFAULT 1 | 在日志中被提及次数（识别僵尸任务） |
-| `is_focus` | INTEGER NOT NULL DEFAULT 0 | 是否被选入当前“今日焦点”（最多 3 条，仅 `status = 'active'` 可为 1） |
-| `zombie_reason` | TEXT | 若判定为僵尸任务，存放 AI 给出的打捞建议文案（可空；离开 `active` 或被延后时自动清空） |
+| `is_focus` | INTEGER NOT NULL DEFAULT 0 | 是否被选入当前“今日焦点”（最多 3 条；看板只取 `status = 'active'` 的记录，关闭态会保留标记以便撤销还原） |
+| `zombie_reason` | TEXT | 若判定为僵尸任务，存放 AI 给出的打捞建议文案（可空；待打捞区只展示 `status = 'active'` 的记录） |
 | `source_log_id` | INTEGER | 首次触发创建的 `raw_logs.id`（外键溯源） |
 | `created_at` | TEXT NOT NULL | 创建时间 |
 | `updated_at` | TEXT NOT NULL | 最后更新时间 |
@@ -138,7 +135,7 @@ PRAGMA foreign_keys = ON;
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | INTEGER PK AUTOINCREMENT | 主键 |
-| `review_type` | TEXT NOT NULL | `morning` / `evening` / `salvage` |
+| `review_type` | TEXT NOT NULL | `morning` / `evening` / `salvage` / `summary` |
 | `content` | TEXT NOT NULL | AI 生成的简报正文，静默时记录为 `SILENT` |
 | `read_at` | TEXT | 用户在页面将简报标记已读的时间戳（可空；`SILENT` 记录写入时直接填当前时间） |
 | `pushed` | INTEGER NOT NULL DEFAULT 0 | 是否发出了可选外部通知（`0` / `1`） |
@@ -151,7 +148,8 @@ PRAGMA foreign_keys = ON;
 * **AI 多厂商配置**：`ai_config`（JSON 字符串，含 `activeProviderId`、`showCodingPlans`、`endpoints` 字典）
 * **调度配置**：`cron_morning`（默认 `0 9 * * *`）, `cron_evening`（默认 `0 21 * * *`）, `cron_salvage`（默认 `0 20 */3 * *`）
 * **可选单向提醒钩子**：`push_config`（JSON 字符串，可选填 `barkUrl`、`webhookUrl`、`telegramBotToken` + `telegramChatId`）
-* **内部状态与鉴权**：`daily_brief`（一句话全局摘要）, `api_token`（外部快捷捕获 Token，首次启动自动生成随机 32 字节 hex）, `cookie_secret`（未配环境变量时首次启动自动生成并持久化）, `next_task_seq`（任务短 ID 序列）
+* **外部 Agent 与运行模式**：`external_agent_config`（JSON：`webhookUrl` / `webhookSecret` / `publicUrl`）、`ai_mode`（`api` / `external`）
+* **内部状态与鉴权**：`daily_brief`（一句话全局摘要）、`daily_brief_at`（摘要生成时间）、`api_token`（外部快捷捕获 Token，首次启动自动生成随机 32 字节 hex）、`cookie_secret`（未配环境变量时首次启动自动生成并持久化）、`next_task_seq`（任务短 ID 序列）、`last_agent_seen_at` / `last_agent_name`（外部 Agent 最近活跃记录）
 
 ---
 
@@ -253,7 +251,7 @@ export const ReducerResponseSchema = z.object({
     * 不存在的 `task_id`、`memory_id` 或不在本批次的 `source_log_id` 安全跳过并记警告日志，绝不中断整批事务。
     * `complete` / `drop` / `snooze` 同步清理 `is_focus = 0, zombie_reason = NULL`；`update` 清空旧 `zombie_reason = NULL`（`reopen = true` 时恢复 `status = 'active', snooze_until = NULL`）。
     * `add_memory` 后若 `active = 1` 超过 15 条，按滑动窗口自动将最旧条目置 `active = 0`。
-  * 若 `daily_focus_ids` 非空，重置 `tasks.is_focus = 0` 并仅标记仍处于 `active` 状态的对应 ID（最多 3 条）。
+  * `daily_focus_ids: []` 表示清空全部焦点；非空时先重置 `tasks.is_focus = 0`，仅当其中至少一个 ID 仍处于 `active` 时，才按这些合法 ID 重新标记（最多 3 条），全部无效则保留原焦点。
   * 按 `source_log_id` 汇总每条日志触发的变更写入 `ai_summary`（`error_detail = NULL`）；**批次兜底**：即使 AI 遗漏某条输入日志未输出 `noop`，本批读取的所有 `pending` 日志一律更新为 `process_status = 'processed'` 并填默认摘要 `纯记录归档`。
   * 重试后仍失败时，将该批日志标为 `process_status = 'failed'` 并把具体人话错误写入 `error_detail`（如“密钥被拒绝（401）”或“连不上 host.docker.internal:11434”），供页面顶栏直接点击查看与一键重试。
 
@@ -263,7 +261,7 @@ export const ReducerResponseSchema = z.object({
 
 1. **晨间定调（`morning`）**：读取活跃任务、今日/逾期到期项与有效 `memory_notes`，挑选 1–3 件最值得推进的事，用自然、无压力的助理口吻生成晨报，写入 `reviews`（`read_at = NULL` 供页面置顶展示）并更新 `daily_brief` 与 `is_focus`。
 2. **晚间捡漏（`evening`）**：对比本地今日新增 `raw_logs`、今日完成项与早晨选定的 `is_focus` 任务，温和肯定今日进展并提示未收尾事项（用户在页面看到简报后直接在捕获框输入一句即可完成或推迟）。
-3. **周期打捞（`salvage`）**：筛选 `status = 'active'` 且（`mention_count >= 2` 且超过 5 天未更新，或创建超过 10 天从未推进）的任务，逐条生成拆解或放弃建议写回 `tasks.zombie_reason` 供仪表盘打捞区展示。
+3. **周期打捞（`salvage`）**：筛选 `status = 'active'` 且（`mention_count >= 2` 且超过 5 天未更新，或创建已满 10 天——不论近期是否更新）的任务，逐条生成拆解或放弃建议写回 `tasks.zombie_reason` 供仪表盘打捞区展示。
 4. **结构化输出与信噪比红线（`SILENT` 机制）**：
 
 ```typescript
@@ -295,28 +293,23 @@ export const ReviewerResponseSchema = z.object({
 
 | `action` 值 | 适用场景 | `tasks` 表同步更新 | 自动追加到 `raw_logs` 的事件文本（`source='quick_action'`, `process_status='skipped'`） |
 | --- | --- | --- | --- |
-| `complete` | 今日焦点 / 活跃任务 / 打捞区 | `status = 'done', is_focus = 0, zombie_reason = NULL` | `[快捷操作] 已完成：{task.title}` |
-| `snooze_3d` | 今日焦点 / 活跃任务 | `status = 'snoozed', snooze_until = today + 3d, is_focus = 0, zombie_reason = NULL` | `[快捷操作] 推迟3天：{task.title}` |
-| `snooze_7d` | 僵尸打捞区 | `status = 'snoozed', snooze_until = today + 7d, is_focus = 0, zombie_reason = NULL` | `[快捷操作] 推迟一周：{task.title}` |
-| `drop` | 今日焦点 / 活跃任务 / 打捞区 | `status = 'dropped', is_focus = 0, zombie_reason = NULL` | `[快捷操作] 放弃任务：{task.title}` |
-| `ignore` | 今日焦点 / 活跃任务 | `status = 'ignored', is_focus = 0, zombie_reason = NULL` | `[纠偏] 误识别为任务，已忽略：{task.title}` |
-| `restore` | 操作后 5 秒撤销条 / 已归档折叠区 | `status = 'active', snooze_until = NULL, zombie_reason = NULL` | `[快捷操作] 恢复为活跃任务：{task.title}` |
+| `complete` | 今日焦点 / 活跃任务 / 打捞区 | `status = 'done', updated_at` | `[快捷操作] 已完成：{task.title}` |
+| `snooze_3d` | 今日焦点 / 活跃任务 | `status = 'snoozed', snooze_until = today + 3d` | `[快捷操作] 推迟3天：{task.title}` |
+| `snooze_7d` | 僵尸打捞区 | `status = 'snoozed', snooze_until = today + 7d` | `[快捷操作] 推迟一周：{task.title}` |
+| `drop` | 今日焦点 / 活跃任务 / 打捞区 | `status = 'dropped'` | `[快捷操作] 放弃任务：{task.title}` |
+| `ignore` | 今日焦点 / 活跃任务 | `status = 'ignored'` | `[纠偏] 误识别为任务，已忽略：{task.title}` |
+| `restore` | 操作后 5 秒撤销条 / 已归档折叠区 | `status = 'active', snooze_until = NULL` | `[快捷操作] 恢复为活跃任务：{task.title}` |
+
+`is_focus` 与 `zombie_reason` 在轻交互中保持不变：看板查询只取 `status = 'active'` 的记录，因此关闭后不会重新出现，而 5 秒内撤销能原样回到「今日焦点」或「长期滞留打捞」区。
 
 ### 6.2 Docker 环境变量与自托管鉴权细节
 
-| 变量名 | 必填 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `PORT` | 否 | `3000` | 容器监听端口（`compose.yaml` 支持 `${BIND_IP:-0.0.0.0}:${PORT:-3000}:3000`） |
-| `TZ` | 是 | `Asia/Shanghai` | 容器、`croner` 与 Prompt 统一使用的本地时区 |
-| `DATA_DIR` | 否 | `/app/data` | SQLite 数据库文件（`app.db`）持久化目录（本地开发默认 `./data`） |
-| `APP_PASSWORD` | 生产必填 | — | Web 单用户访问密码（`NODE_ENV=production` 下留空拒绝启动；仅 `development` 本机 `127.0.0.1` 调试允许留空免密） |
-| `COOKIE_SECRET` | 否 | 自动持久化 | HMAC-SHA256 签名密钥；未传时首次启动自动生成 32 字节密钥存入 `settings.cookie_secret`，容器重启不掉登录 |
-| `AI_PROVIDER` / `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` | 否 | — | 可选初始种子：当库内 `ai_config` 为空时按 `providerCatalog` 自动匹配建档，页面保存后以数据库为准 |
+完整环境变量清单见 [README 的「环境变量」表](README.md)（`PORT`、`DATA_DIR`、`TZ`、`APP_PASSWORD`、`PUID` / `PGID`、`TRUST_PROXY`、`HOST`、`CORS_ORIGINS`、`AI_PROVIDER` / `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL`、`AI_MODE`、`COOKIE_SECRET` / `API_TOKEN`），本文件不再重复维护。
 
 **自托管安全与局域网兼容铁律**：
 * **局域网 HTTP Cookie 兼容**：签发 `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` 会话 Cookie 时，**仅在请求本身为 HTTPS 或含 `X-Forwarded-Proto: https` 时才附加 `Secure` 属性**（严禁仅因 `NODE_ENV=production` 强加 `Secure`，确保 NAS / 家用服务器通过 `http://192.168.x.x:3000` 直连时登录态正常保存）。
 * **防爆破与时序保护**：`POST /api/auth/login` 使用 `crypto.timingSafeEqual` 比对密码，并内置按 IP 内存限流（每分钟最多 5 次失败尝试，超限返回 `429`）。
-* **脱敏与跨主机防泄密（对齐 `035-shiye`）**：`GET /api/settings` 密钥统一打码为 `••••` + 后四位；`PUT /api/settings` 与 `POST /api/settings/ai/test` 收到原打码串且该槽位 `origin` 未变时沿用库内真密钥；若同一槽位 `origin` 被改往另一台主机且未重填明文密钥，自动清空密钥防外泄；若库内无真值却收到 `••••` 打码串，按空串处理，绝不把星号落盘。
+* **脱敏与跨主机防泄密（对齐 `035-shiye`）**：`GET /api/settings` 密钥统一打码为 `••••` + 后四位（8 字符以内的密钥只显示 `••••`）；`PUT /api/settings` 与 `POST /api/settings/ai/test` 收到原打码串且该槽位 `origin` 未变时沿用库内真密钥；若同一槽位 `origin` 被改往另一台主机且未重填明文密钥，自动清空密钥防外泄；若库内无真值却收到 `••••` 打码串，按空串处理，绝不把星号落盘。
 * **外部快捷捕获（`POST /api/logs`）**：同时支持 Web Cookie 或 `Authorization: Bearer <api_token>`，方便浏览器书签小工具、iOS 快捷指令或命令行一键写入。
 
 ---
@@ -327,17 +320,25 @@ export const ReviewerResponseSchema = z.object({
 | --- | --- | --- |
 | `GET /api/health` | 免鉴权 | Docker `HEALTHCHECK` 探针，返回 `{ ok: true, time }` |
 | `POST /api/auth/login` / `logout` / `GET /api/auth/me` | 公开 / Cookie | 单用户密码登录（带限流）、登出与登录态检查 |
-| `POST /api/logs` | Cookie 或 Bearer | 追加原始日志并触发 4 秒防抖整理（校验非空与 10,000 字上限） |
-| `GET /api/dashboard` | Cookie | 惰性唤醒过期 `snoozed` 后，一次性返回：`daily_brief`、最新未读简报 `unread_review`、今日焦点、僵尸打捞项、其余活跃任务、折叠归档区（已延后 + 最近 20 条已完成/已放弃）、`sync_state`（`pending_count`, `failed_count`, `last_error`, `is_processing`, `ai_configured`） |
-| `GET /api/logs?limit=50&offset=0&q=` | Cookie | 分页获取或关键词搜索原始记录流（含 `source`、`process_status`、`ai_summary`、`error_detail`） |
-| `POST /api/tasks/:id/action` | Cookie | 执行轻交互双写（`complete` / `snooze_3d` / `snooze_7d` / `drop` / `ignore` / `restore`） |
-| `POST /api/sync` | Cookie | 跳过防抖立即触发一次 Patch Ops 整理（并将 `failed` 日志重新入队） |
-| `GET /api/reviews?limit=20` | Cookie | 查看历史主动简报列表 |
-| `POST /api/reviews/:id/read` | Cookie | 将页面未读简报卡标记为已读收起 |
-| `POST /api/reviews/trigger` | Cookie | 页面手动立即生成一次回顾简报（`type: 'morning' \| 'evening' \| 'salvage'`，支持 `dry_run: true` 仅预览） |
-| `GET / PUT /api/settings` | Cookie | 读取（脱敏密钥 + `inDocker` 标记）与更新 AI 多厂商配置、Cron 表达式（`Cron` 校验通过后热重载）及可选推送钩子；若新配通 AI 则自动消费积压 `pending` 日志 |
-| `POST /api/settings/ai/test` | Cookie | 以最小请求（“回一个字：好”）实测当前表单服务商连通性并返回直白人话诊断 |
+| `POST /api/logs` | Cookie 或 Bearer | 追加原始日志并触发 4 秒防抖整理（非空、10,000 字上限；`source` 区分 `web` / `api` / `agent`） |
+| `GET /api/logs?limit=50&offset=0&q=&from=&to=&status=` | Cookie 或 Bearer | 分页、关键词与日期/状态筛选原始记录流 |
+| `GET /api/dashboard` | Cookie 或 Bearer | 惰性唤醒过期 `snoozed` 后一次性返回 `daily_brief`、未读简报、焦点/打捞/活跃/归档任务及 `sync_state` |
+| `POST /api/tasks/:id/action` | Cookie 或 Bearer | 轻交互双写（`complete` / `snooze_3d` / `snooze_7d` / `drop` / `ignore` / `restore`） |
+| `POST /api/sync` | Cookie | 跳过防抖立即整理，并把 `failed` 日志重新入队 |
+| `GET /api/reviews?limit=20` | Cookie 或 Bearer | 历史简报列表 |
+| `POST /api/reviews/:id/read` | Cookie 或 Bearer | 未读简报标记已读 |
+| `POST /api/reviews/trigger` | Cookie | 手动生成简报（`type: morning` / `evening` / `salvage` / `summary`，支持 `dry_run`） |
+| `GET /api/events` | Cookie 或 Bearer | SSE 实时事件流（`dashboard` / `logs` / `reviews` / `jobs` / `settings`），25 秒心跳 |
+| `GET /api/memories`、`POST /api/memories/:id/archive` / `restore` | Cookie | 网页记忆面读取、归档与恢复（有效记忆上限 15 条） |
+| `GET / PUT /api/settings` | Cookie | 脱敏读取与更新 AI 多厂商配置、Cron 表达式（校验后热重载）、推送钩子与外部 Agent 配置 |
+| `POST /api/settings/ai/test` | Cookie | 以最小请求实测当前表单服务商连通性并返回白话诊断 |
+| `POST /api/settings/agent-webhook/test` | Cookie | 实测外部 Agent 唤醒 Webhook（含 HMAC 签名） |
 | `POST /api/settings/token/rotate` | Cookie | 重新生成外部捕获 `api_token` |
+| `GET /api/agent/guide` / `/skill` | Cookie 或 Bearer | 外部 Agent 接入指令与 `SKILL.md` |
+| `GET /api/agent/jobs`、`POST /api/agent/jobs/:id/claim` / `complete` / `fail` | Cookie 或 Bearer | 作业队列与租约（`lease_seconds` 30–3600 秒） |
+| `GET /api/agent/context`、`POST /api/agent/patch`、`POST /api/agent/review` | Cookie 或 Bearer | 上下文读取、Patch Ops 落库与简报回写；传 `job_id` 可核销作业 |
+| `GET /api/agent/memories`、`POST /api/agent/memories/:id/archive` / `restore`、`GET / PUT /api/agent/settings` | Cookie 或 Bearer | 外部 Agent 的记忆操作与安全设置（不暴露密钥） |
+| `POST /api/mcp`（`GET` / `DELETE` 用于会话） | Cookie 或 Bearer | Streamable HTTP MCP，`minday_*` 工具集 |
 
 ---
 
@@ -347,13 +348,13 @@ export const ReviewerResponseSchema = z.object({
 
 1. **顶部极简捕获区与状态栏**
    * 自动聚焦的自适应多行文本框，占位符：`想到什么就记下来，碎碎念、进展或待办都交给 AI...`
-   * 支持 `Ctrl/Cmd + Enter` 发送，发送后立即清空并乐观进入等待队列，不阻塞连续输入。
+   * 支持 `Ctrl/Cmd + Enter` 发送；提交期间按钮 loading、正文先保留，服务端确认写入成功后再清空，避免失败丢稿。
    * 顶栏右侧：
-     * **实时状态指示**：`整理中...` / `等待整理 [立即整理]` / `未配置 AI [去设置]` / `N 条整理失败（悬停看原因）[重试]`。当 `pending_count > 0` 或 `is_processing === true` 时前端自动以 **2 秒间隔短轮询** `GET /api/dashboard`，队列清空立即停轮询；`visibilitychange` 切回标签页时自动刷新。
+     * **实时状态指示**：`整理中...` / `N 条待整理 · 立即整理` / `未配置 AI · 去设置` / `N 条整理失败 · 点击重试`（悬停看原因），外部 Agent 模式另显示「外部 Agent · N 条待整理 / N 个作业」。仅当队列正在处理，或内置 API 模式已配置且存在待整理时，前端才以 **2 秒间隔短轮询** `GET /api/dashboard`，队列清空立即停轮询；`visibilitychange` 切回标签页时自动刷新。
      * 图标入口：`[简报]`（含手动生成今日简报与历史回看）、`[原始流]`、`[设置]`。
 
 2. **页面内「助理简报卡」（条件置顶展示）**
-   * 当存在未读的非静默 `morning` / `evening` 简报（或用户刚点击手动生成简报）时，在捕获框下方柔和展示简报卡片（标注 `晨间定调 · 09:00` 或 `晚间捡漏 · 21:00`），右上角提供 `[收起已读]`。用户无需离开页面，直接在上方捕获框打字即可回应简报提问。
+   * 当存在任意类型的未读非静默简报（`morning` / `evening` / `salvage` / `summary`，或用户刚手动生成）时，在捕获框下方柔和展示简报卡片（标注类型与生成时间，如 `晨间定调 · 2026-12-09 09:00`），右上角提供 `[收起已读]`。用户无需离开页面，直接在上方捕获框打字即可回应简报提问。
 
 3. **AI 今日焦点区（Daily Focus）**
    * 顶部展示一行 `daily_brief` 全局摘要。
@@ -369,7 +370,7 @@ export const ReviewerResponseSchema = z.object({
 6. **原始记录流抽屉 & 设置抽屉**
    * **原始记录流抽屉**：按时间倒序只读展示 `raw_logs`、来源徽章、AI 处理摘要（或失败详情），支持关键词搜索。
    * **设置抽屉**：
-     1. **AI 服务商配置（基于 `providerCatalog.generated.ts` 派生）**：前排常用厂商芯片（Google AI Studio 打头、已配优先）+「更多厂商」折叠 +「显示订阅套餐节点」高级开关；接口地址框（容器内选 `127.0.0.1` 预置时提示一键改为 `host.docker.internal`）与官方文档/领 Key 链接；模型 `AutoComplete`（目录候选 + 自由手填）；思考强度选择器（随 SKU 动态显隐/钳位）；API Key 输入框与 `[测试连接]` 实时人话诊断。
+     1. **AI 服务商配置（基于 `providerCatalog.generated.ts` 派生）**：前排常用厂商芯片（Google AI Studio 打头）+「展开全部」折叠 +「显示订阅套餐节点」高级开关；接口地址框（容器内选 `127.0.0.1` 预置时提示一键改为 `host.docker.internal`）与官方文档/领 Key 链接；模型 `AutoComplete`（目录候选 + 自由手填）；思考强度选择器（随 SKU 动态显隐/钳位）；API Key 输入框与 `[测试连接]` 实时人话诊断。
      2. **简报定时与外部接入**：晨报/晚报/打捞 Cron 配置、`Bearer api_token` 复制与重置、可选单向推送（Bark / Webhook / TG 通知）配置与测试。
 
 ---
@@ -377,14 +378,19 @@ export const ReviewerResponseSchema = z.object({
 ## 9. 推荐项目目录结构与 Docker 部署约定
 
 ```text
-051/
+minday/
 ├── package.json              # 单仓管理 scripts（dev / build / start / typecheck / test）
-├── tsconfig.json
+├── tsconfig.json             # 全量类型检查（src + tests）
+├── tsconfig.server.json      # 服务端构建（NodeNext，输出 dist/）
+├── tsconfig.client.json      # 前端类型检查（noUnusedLocals）
 ├── vite.config.ts            # React + @tailwindcss/vite，构建前端至 dist/client，开发态代理 /api
+├── vitest.config.ts
 ├── Dockerfile                # 多阶段构建 -> node:24-bookworm-slim（无编译工具链，内置 HEALTHCHECK）
 ├── compose.yaml              # init: true + host.docker.internal 映射 + ./data:/app/data 持久化
-├── .dockerignore
-├── .env.example
+├── .dockerignore / .gitignore / .env.example
+├── README.md                 # 使用向文档：部署、配置、限制
+├── PLAN.md                   # 设计文档：数据模型、AI 流水线、API 契约
+├── docs/screenshot.png       # README 首屏截图
 ├── .github/
 │   ├── workflows/ci.yml      # push / PR：typecheck + 单测
 │   └── workflows/docker.yml  # Release 发布或手动触发：多架构镜像推送 GHCR 与 Docker Hub
@@ -394,29 +400,34 @@ export const ReviewerResponseSchema = z.object({
 │   │   ├── aiCatalog.ts                  # 前后端共用的预置派生、模型反查、thinkingWire 解析工具
 │   │   └── types.ts                      # API 契约、Patch Ops / Reviewer Schema 与共享类型
 │   ├── server/
-│   │   ├── index.ts          # Hono 入口：API 路由 + 静态资源/SPA 托管 + 启动恢复 + 优雅停机
+│   │   ├── index.ts          # 进程入口：队列/定时器装配、启动恢复与优雅停机
+│   │   ├── app.ts            # Hono 路由装配：鉴权挂载、CORS、SSE、静态资源与 SPA 回退
 │   │   ├── time.ts           # getTimeContext(tz) 本地日期格式化与每条日志相对日期基准
 │   │   ├── db.ts             # node:sqlite DatabaseSync 初始化、WAL Pragma 与 MIGRATIONS[] 迁移
 │   │   ├── auth.ts           # Cookie 会话（按实际协议判 Secure）、登录 IP 限流与 Bearer 鉴权
+│   │   ├── events.ts         # 进程内事件总线，供 SSE 与看板刷新使用
+│   │   ├── network.ts        # 局域网地址探测、反向代理来源与 PUBLIC_URL 解析
+│   │   ├── agentJobs.ts      # 外部 Agent 作业队列、租约、去重与 webhook 派发
+│   │   ├── agentService.ts   # 外部 Agent 上下文组装、Patch 落库、简报回写与双写动作
+│   │   ├── push.ts           # 可选零依赖 fetch 单向推送（Webhook / Bark / TG sendMessage）
+│   │   ├── cron.ts           # croner 定时任务管理与设置保存热重载
 │   │   ├── ai/
 │   │   │   ├── protocols.ts  # 原生 fetch 双协议（openai 兼容 + anthropic 原生）与错误人话诊断
 │   │   │   ├── settings.ts   # 多厂商槽位合并、•••• 脱敏回显、跨 origin 防密钥外泄校验
 │   │   │   ├── queue.ts      # 4s 防抖（15s 上限）+ 全局共享单飞串行队列 aiJobQueue
-│   │   │   ├── prompts.ts    # Patch Ops 与三类回顾的 System Prompt
+│   │   │   ├── prompts.ts    # Patch Ops 与各类回顾的 System Prompt
 │   │   │   ├── reducer.ts    # 流水线 A：上下文组装 + JSON 提取/Zod 带错重试 + 同步事务落库
 │   │   │   └── reviewer.ts   # 流水线 B：过期 snooze 唤醒 + 结构化简报落库 + 可选单向通知
-│   │   ├── push.ts           # 可选零依赖 fetch 单向推送（Webhook / Bark / TG sendMessage）
-│   │   ├── cron.ts           # croner 定时任务管理与设置保存热重载
-│   │   └── routes/           # health / auth / logs / dashboard / tasks / reviews / settings
+│   │   └── routes/           # auth / logs / dashboard / tasks / reviews / settings / memories / agent / mcp
 │   └── client/               # Vite + React 19 + Ant Design 6 (dark) + Tailwind CSS v4
 │       ├── index.html
-│       ├── public/
-│       │   └── manifest.json
+│       ├── public/           # manifest.json / sw.js / PWA 图标
 │       ├── main.tsx
 │       ├── App.tsx
 │       ├── api.ts
-│       └── components/       # CaptureBox / ReviewBanner / FocusSection / ZombieSection / TaskList / LogDrawer / AiSettingsSection / SettingsDrawer
-└── tests/                    # Vitest 单测（时区跨日、aiCatalog 思考载荷、脱敏防覆盖、reducer 同步事务、双写闭环）
+│       ├── utils/            # clipboard.ts
+│       └── components/       # BrandMark / CaptureBox / ReviewBanner / FocusSection / ZombieSection / TaskList / LogDrawer / LoginView / AiSettingsSection / SettingsDrawer
+└── tests/                    # Vitest 单测（时区跨日、aiCatalog 思考载荷、脱敏防覆盖、reducer 同步事务、双写闭环、外部 Agent/MCP）
 ```
 
 ### Docker 生产打包与运行规范
@@ -426,29 +437,3 @@ export const ReviewerResponseSchema = z.object({
 * **镜像发布流程**：`.github/workflows/docker.yml` 在 GitHub Release 发布或手动触发时，读取 `package.json` 版本号生成 semver tag（`1.2.3` / `1.2` / `1` / `latest`），构建 `linux/amd64` + `linux/arm64` 双架构镜像并推送到 `ghcr.io/rockbenben/minday` 与 Docker Hub（`DOCKERHUB_USERNAME` 变量 + `DOCKERHUB_TOKEN` 密钥）；构建阶段固定在原生平台，arm64 不重复跑 `npm ci` / `tsc` / `vite`。`compose.yaml` 的 `image` 与发布镜像同名，无源码时可直接 `docker compose pull`。
 * **路由优先级与优雅停机**：`/api/*` 未命中一律回 JSON `404`（不回退 `index.html`）；其余 GET 静态托管 `dist/client` 并回退 SPA；收到 `SIGTERM/SIGINT` 时停止 `croner`、关闭 HTTP 监听并等待 `aiJobQueue` 当前执行中的任务落库后干净退出。
 
----
-
-## 10. 分阶段执行计划与验收标准（供 Antigravity 依次实施）
-
-严格按阶段推进，每阶段通过 `npm run typecheck` 与 `vitest run` 后再进入下一阶段：
-
-* **Phase 1：上游 Provider 目录同步、Node 24 + `node:sqlite` 地基与输入闭环**
-  * 在 `web-tools-by-ai/scripts/sync-provider-catalog.ts` 注册本仓并同步生成 `src/shared/providerCatalog.generated.ts`。
-  * 搭建 Hono + Vite + Ant Design 6（深色）+ Tailwind v4 + `node:sqlite` 单进程骨架，实现 `MIGRATIONS[0]`、`time.ts`（含跨 UTC 零点单测）、`APP_PASSWORD` 登录鉴权（含局域网 HTTP Cookie 兼容与 IP 限流）及 `Bearer api_token` 鉴权。
-  * 完成登录页、顶部极简捕获框、`POST / GET /api/logs` 与只读原始流抽屉。
-  * **验收**：Web 登录后可连续提交记录并持久化，刷新不丢；未登录访问 API 返回 `401`；外部带 Bearer Token 可写入。
-
-* **Phase 2：`web-tools` 多厂商设置抽屉、双协议 AI 引擎与双写看板**
-  * 实现 `aiCatalog.ts`、`protocols.ts`（`openai` + `anthropic` 原生 `fetch`、`thinkingWire` 默认关/最低档策略）、`settings.ts`（分厂商槽位记忆、`••••` 脱敏防覆盖、跨 `origin` 防泄密、Docker `host.docker.internal` 一键替换提示）及设置抽屉 `[测试连接]`。
-  * 实现 `queue.ts`（4 秒防抖 + 单飞队列 + 启动恢复）、`reducer.ts`（JSON 容错提取 + Zod 带错重试 + `node:sqlite` 同步事务落库）与前端按需 2 秒短轮询。
-  * 实现仪表盘（今日焦点、僵尸打捞区、活跃事项、归档折叠区）及 6 种双写轻交互动作 + 5 秒防误触撤销条。
-  * **验收**：设置页点选不同厂商芯片可独立记住密钥与模型且测试连接人话报错清晰；页面记录待办 4 秒后（或点 `[立即整理]`）自动变成任务卡片，纯碎碎念走 `noop` 不建卡；轻交互毫秒级响应、可撤销且日志有双写留底。
-
-* **Phase 3：页面内主动简报闭环与 `croner` 调度**
-  * 实现 `reviewer.ts`（`morning / evening / salvage` + `ReviewerResponseSchema` + `SILENT` 静默判定）、`cron.ts`（`croner` 带时区热重载）与可选零依赖 `push.ts`。
-  * 实现页面置顶「助理简报卡」（未读展示、一键已读收起、顶栏手动触发生成与历史简报抽屉）。
-  * **验收**：页面点击手动生成晨报/晚报后，简报卡直接在页面顶部呈现并同步更新今日焦点；`silent: true` 时不弹未读卡；修改 Cron 表达式热生效。
-
-* **Phase 4：PWA 适配与 Docker 自托管验收**
-  * 补充 PWA `manifest.json`、图标与移动端窄屏输入/触控细节优化。
-  * 编写 `Dockerfile`、`compose.yaml`、`.dockerignore` 与 `.env.example`，实测容器构建、启动健康检查、局域网/本地 HTTP 登录 Cookie 持久化、宿主机 `host.docker.internal` 连通提示及重启后数据完整保留。

@@ -12,7 +12,7 @@ interface MemoryRow {
 }
 
 /**
- * 网页端只读/归档 AI 沉淀的记忆。
+ * 网页端查看、归档与恢复 AI 沉淀的记忆。
  * 与 /api/agent/memories 的区别：这里属于用户自己的页面操作，不应刷新"外部 Agent 最近活跃"。
  */
 export function createMemoryRoutes(db: DatabaseSync, events?: EventHub): Hono {

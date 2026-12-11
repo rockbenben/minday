@@ -42,10 +42,10 @@ docker compose up -d
 
 打开 `http://<NAS-IP>:3000`，输密码。先到「设置」配一个模型——没配模型就没人整理你的记录，写进去只会排队，输入框会提示「未配置 AI · 去设置」。
 
-配好后回首屏写一句「明天上午给客户回邮件」，几秒后它变成一张任务卡，到这里就算用上了。镜像 `ghcr.io/rockbenben/minday:latest` 是现成的，想从源码构建就把最后一句换成 `docker compose up -d --build`。
+配好后回首屏写一句「明天上午给客户回邮件」，几秒后它变成一张任务卡，到这里就算用上了。镜像 `ghcr.io/rockbenben/minday:latest` 是现成的（Compose 会先尝试拉取，拉不到才回退本地构建）；想强制从源码构建就把最后一句换成 `docker compose up -d --build`。
 
 > [!IMPORTANT]
-> 备份就是复制 `${DATA_DIR:-./data}/app.db`，升级镜像不会动它。模型配置与 API Key 也存在这个文件里，备份请自己收好。
+> 备份：先 `docker compose stop`，再复制 `${DATA_DIR:-./data}/app.db`（升级镜像不会动它）；容器运行时直接拷 `app.db` 会漏掉 `app.db-wal` 里尚未落库的写入。模型配置与 API Key 也存在这个文件里，备份请自己收好。
 
 ## 配置 AI（二选一）
 
@@ -53,7 +53,7 @@ docker compose up -d
 
 **交给外部 Agent（零额度）**：把 AI 模式切成 `external`，复制设置抽屉底部的「接入指令 / MCP 配置」丢给 Claude Code、Codex 或 OpenClaw。它们轮询 `/api/agent/jobs`，`pending_logs_count === 0` 时直接退出，几乎不耗额度。
 
-对外的口子：`/api/agent/guide`、`/jobs`、`/context`、`/patch`、`/review`，MCP 走 `/api/mcp`（`Authorization: Bearer <api_token>`）；还能配一条 HMAC-SHA256 签名的 Webhook，有新记录时把外部 Agent 叫醒。
+对外的口子：`/api/agent/guide`、`/jobs`、`/context`、`/patch`、`/review`，MCP 走 `/api/mcp`（`Authorization: Bearer <api_token>`）；还能配一条 HMAC-SHA256 签名的 Webhook，有新记录待整理或定时回顾到点时把外部 Agent 叫醒。
 
 ## 环境变量
 

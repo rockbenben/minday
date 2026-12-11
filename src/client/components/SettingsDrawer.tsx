@@ -159,7 +159,7 @@ export function SettingsDrawer({
     : '';
 
   const agentPromptSnippet = stored
-    ? `请帮我接入并托管整理 minday 个人助理系统（地址：${effectiveBaseUrl}）。\n鉴权请求头：Authorization: Bearer ${stored.apiToken}\n\n步骤：\n1. 如支持 MCP，可直接连接 ${effectiveBaseUrl}/api/mcp（Streamable HTTP + Bearer Token）；或先请求 GET ${effectiveBaseUrl}/api/agent/guide 查看完整协议；\n2. 请求 GET ${effectiveBaseUrl}/api/agent/jobs 检查待整理日志数与排队作业（reduce/morning/evening/salvage）；\n3. 请求 GET ${effectiveBaseUrl}/api/agent/context（支持 ?from=YYYY-MM-DD&to=YYYY-MM-DD&include_archived=1）读取待整理日志、任务与记忆；\n4. 通过 POST ${effectiveBaseUrl}/api/agent/patch 提交增量 Patch Ops（对纯碎碎念用 noop，不强造待办；直接操作可省略 source_log_id）；\n5. 通过 POST ${effectiveBaseUrl}/api/agent/review 写回晨晚报、僵尸打捞或阶段总结到页面顶部简报卡。`
+    ? `请帮我接入并托管整理 minday 个人助理系统（地址：${effectiveBaseUrl}）。\n鉴权请求头：Authorization: Bearer ${stored.apiToken}\n\n步骤：\n1. 如支持 MCP，可直接连接 ${effectiveBaseUrl}/api/mcp（Streamable HTTP + Bearer Token）；或先请求 GET ${effectiveBaseUrl}/api/agent/guide 查看完整协议；\n2. 请求 GET ${effectiveBaseUrl}/api/agent/jobs 检查待整理日志数与排队作业（reduce / morning / evening / salvage / summary）；\n3. 请求 GET ${effectiveBaseUrl}/api/agent/context（支持 ?from=YYYY-MM-DD&to=YYYY-MM-DD&include_archived=1）读取待整理日志、任务与记忆；\n4. 通过 POST ${effectiveBaseUrl}/api/agent/patch 提交增量 Patch Ops（对纯碎碎念用 noop，不强造待办；直接操作可省略 source_log_id）；\n5. 通过 POST ${effectiveBaseUrl}/api/agent/review 写回晨晚报、僵尸打捞或阶段总结到页面顶部简报卡。`
     : '';
 
   const mcpConfigSnippet = stored

@@ -184,7 +184,7 @@ export function commonAiPresets(
   limit = 14,
 ): readonly AiPreset[] {
   const all = visibleAiPresets(showHidden, currentUrl);
-  // 保持固定目录顺序，点击切换时不重排芯片位置，防止布局跳动
+  // 按目录固定顺序取前 limit 个；当前服务商不在其中时追加到末尾（只加一个，不重排已有芯片）
   const head = all.slice(0, limit);
   if (currentUrl && !head.some((p) => presetMatchesUrl(p, currentUrl))) {
     const current = all.find((p) => presetMatchesUrl(p, currentUrl));

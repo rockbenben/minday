@@ -9,7 +9,7 @@ services:
     build: .
     init: true
     restart: unless-stopped
-    # 数据目录属主不是 1000 时改成 user: "1026:100"（ls -nd 目录 可查）
+    # 数据目录属主不是 1000 时，在 .env 里设 PUID/PGID（ls -nd 目录 可查）
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       # 宿主机端口，容器内固定 3000

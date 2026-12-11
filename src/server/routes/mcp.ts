@@ -49,7 +49,7 @@ interface McpToolDef {
 const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'minday_get_guide',
-    description: 'Read minday external agent protocol, Patch Ops schema, and anti-anxiety / SILENT rules.',
+    description: 'Read the minday external agent protocol: REST/MCP endpoints, Patch Ops rules, webhook wake-up, and anti-anxiety / SILENT rules.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -72,7 +72,7 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'minday_complete_job',
-    description: 'Mark a claimed or pending agent job as done.',
+    description: 'Mark an agent job as done and clear its error detail.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -261,7 +261,7 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'minday_get_settings',
-    description: 'Read non-secret minday settings (aiMode, cron expressions, publicUrl).',
+    description: 'Read non-secret minday settings (aiMode, cron expressions, publicUrl, aiConfigured, tz).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
