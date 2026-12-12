@@ -772,7 +772,52 @@ describe('REST API integration', () => {
     expect(llmRequests).toHaveLength(1);
     expect(llmRequests[0]?.auth).toBe('Bearer sk-proxy-secret-8888');
 
-    // Malformed payloads return 400 (never 500 TypeError)
+    // Partial aiConfig without endpoints preserves stored endpoints & keys
+    const toggleCodingRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ aiConfig: { showCodingPlans: true } }),
+    });
+    expect(toggleCodingRes.status).toBe(200);
+
+    // Malformed payloads return 400 (never 500 TypeError) and preserve stored endpoints
+    const badEndpointsRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ aiConfig: { endpoints: [] } }),
+    });
+    expect(badEndpointsRes.status).toBe(400);
+
+    const nullCronRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ cronMorning: null }),
+    });
+    expect(nullCronRes.status).toBe(400);
+
+    const numCronRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ cronEvening: 123 }),
+    });
+    expect(numCronRes.status).toBe(400);
+
+    // Stored key is still intact after partial update and rejected updates
+    const testAfterPartial = await app.request('http://127.0.0.1:3000/api/settings/ai/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        providerId: 'custom:https://proxy.example.com/v1/chat/completions',
+        endpoint: {
+          protocol: 'openai',
+          baseUrl: 'https://proxy.example.com/v1/chat/completions',
+          apiKey: '••••8888',
+          model: 'my-model',
+        },
+      }),
+    });
+    expect(testAfterPartial.status).toBe(200);
+
     const emptyEpTest = await app.request('http://127.0.0.1:3000/api/settings/ai/test', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
@@ -800,6 +845,13 @@ describe('REST API integration', () => {
       body: '[]',
     });
     expect(arrayWebhookTest.status).toBe(400);
+
+    const arrayLogin = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '[]',
+    });
+    expect(arrayLogin.status).toBe(400);
 
     // Malformed review ID returns 400 instead of truncating "12abc" to 12
     const badReviewRead = await app.request('http://127.0.0.1:3000/api/reviews/12abc/read', {

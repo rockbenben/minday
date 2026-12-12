@@ -26,8 +26,8 @@ function main(): void {
 
   const tz = process.env.TZ?.trim() || 'Asia/Shanghai';
   const port = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
-  // 未设置 APP_PASSWORD 时免登录是给本机调试的（生产环境会被 assertProductionPassword 拦住），
-  // 因此这种免密状态只监听回环地址，避免开发机在局域网里裸奔；显式 HOST 仍可覆盖。
+  // 未设置 APP_PASSWORD 时在非生产环境仅监听回环地址，避免开发机在局域网里裸奔；
+  // 生产环境未设密码需显式设置 ALLOW_NO_AUTH=1（容器场景仍绑定 0.0.0.0 供端口映射），显式 HOST 可覆盖。
   const unauthenticated = !process.env.APP_PASSWORD?.trim();
   const hostname =
     process.env.HOST?.trim() ||

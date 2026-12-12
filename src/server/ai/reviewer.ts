@@ -123,6 +123,7 @@ export async function runReview(
     const stale5d = addDaysToDateStr(timeCtx.date, -5);
     const stale10d = addDaysToDateStr(timeCtx.date, -10);
     const zombieCandidates = activeTasks.filter((t) => {
+      if (t.is_focus === 1) return false;
       const updatedDay = t.updated_at.slice(0, 10);
       const createdDay = t.created_at.slice(0, 10);
       return (t.mention_count >= 2 && updatedDay <= stale5d) || createdDay <= stale10d;

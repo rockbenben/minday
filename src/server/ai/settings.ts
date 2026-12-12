@@ -171,8 +171,12 @@ export function findStoredEndpointForMerge(
 }
 
 export function mergeAiConfig(incoming: AiConfigStore, stored: AiConfigStore): AiConfigStore {
-  const endpoints: Record<string, AiEndpoint> = {};
-  if (incoming.endpoints && typeof incoming.endpoints === 'object' && !Array.isArray(incoming.endpoints)) {
+  const hasPlainEndpoints =
+    Boolean(incoming.endpoints) &&
+    typeof incoming.endpoints === 'object' &&
+    !Array.isArray(incoming.endpoints);
+  const endpoints: Record<string, AiEndpoint> = hasPlainEndpoints ? {} : { ...stored.endpoints };
+  if (hasPlainEndpoints) {
     for (const [id, ep] of Object.entries(incoming.endpoints)) {
       if (!ep || typeof ep !== 'object' || Array.isArray(ep)) continue;
       endpoints[id] = mergeEndpoint(ep, findStoredEndpointForMerge(stored, id, ep));
@@ -183,7 +187,10 @@ export function mergeAiConfig(incoming: AiConfigStore, stored: AiConfigStore): A
       typeof incoming.activeProviderId === 'string' && incoming.activeProviderId
         ? incoming.activeProviderId
         : stored.activeProviderId,
-    showCodingPlans: Boolean(incoming.showCodingPlans),
+    showCodingPlans:
+      typeof incoming.showCodingPlans === 'boolean'
+        ? incoming.showCodingPlans
+        : stored.showCodingPlans,
     endpoints,
   };
 }

@@ -885,6 +885,24 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     });
     expect(badJobIdRes.status).toBe(400);
 
+    // Old focus tasks should not appear in zombie_candidates, while non-focus old tasks should
+    failHookCtx.db
+      .prepare(
+        `INSERT INTO tasks (id, title, context, status, is_focus, created_at, updated_at)
+         VALUES
+           ('t_901', '老旧焦点任务', '', 'active', 1, '2026-10-01T09:00:00+08:00', '2026-10-01T09:00:00+08:00'),
+           ('t_902', '老旧普通任务', '', 'active', 0, '2026-10-01T09:00:00+08:00', '2026-10-01T09:00:00+08:00')`,
+      )
+      .run();
+    const zombieCtxRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/agent/context', {
+      headers: { authorization: `Bearer ${failHookCtx.apiToken}` },
+    });
+    expect(zombieCtxRes.status).toBe(200);
+    const zombieCtxJson = (await zombieCtxRes.json()) as {
+      zombie_candidates: Array<{ id: string }>;
+    };
+    expect(zombieCtxJson.zombie_candidates.map((t) => t.id)).toEqual(['t_902']);
+
     failHookCtx.db.close();
     ctx.db.close();
   });

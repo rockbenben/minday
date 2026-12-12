@@ -24,7 +24,7 @@ export function createLogRoutes(
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 

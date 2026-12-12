@@ -227,7 +227,7 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
   const stale5d = addDaysToDateStr(timeCtx.date, -5);
   const stale10d = addDaysToDateStr(timeCtx.date, -10);
   const zombieCandidates = openTasks.filter((t) => {
-    if (t.status !== 'active') return false;
+    if (t.status !== 'active' || Number(t.is_focus ?? 0) === 1) return false;
     const updatedDay = String(t.updated_at ?? '').slice(0, 10);
     const createdDay = String(t.created_at ?? '').slice(0, 10);
     return (Number(t.mention_count ?? 1) >= 2 && updatedDay <= stale5d) || createdDay <= stale10d;

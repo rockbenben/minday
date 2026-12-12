@@ -82,17 +82,33 @@ export function createSettingsRoutes(
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 
-    const cronPairs: Array<[string, string | undefined, string]> = [
+    const cronPairs: Array<[string, unknown, string]> = [
       ['cron_morning', body.cronMorning, '晨间简报 Cron'],
       ['cron_evening', body.cronEvening, '晚间捡漏 Cron'],
       ['cron_salvage', body.cronSalvage, '周期打捞 Cron'],
     ];
     for (const [, expr, label] of cronPairs) {
       if (expr !== undefined) {
+        if (typeof expr !== 'string') {
+          return c.json({ error: `${label} 必须是字符串` }, 400);
+        }
         const err = validateCronExpr(expr);
         if (err) {
           return c.json({ error: `${label} 表达式无效：${err}` }, 400);
         }
+      }
+    }
+
+    if (body.aiConfig !== undefined) {
+      if (!body.aiConfig || typeof body.aiConfig !== 'object' || Array.isArray(body.aiConfig)) {
+        return c.json({ error: 'aiConfig 必须是 JSON 对象' }, 400);
+      }
+      const rawEndpoints = (body.aiConfig as { endpoints?: unknown }).endpoints;
+      if (
+        rawEndpoints !== undefined &&
+        (!rawEndpoints || typeof rawEndpoints !== 'object' || Array.isArray(rawEndpoints))
+      ) {
+        return c.json({ error: 'aiConfig.endpoints 必须是 JSON 对象' }, 400);
       }
     }
 
@@ -124,7 +140,7 @@ export function createSettingsRoutes(
       }
 
       for (const [key, expr] of cronPairs) {
-        if (expr !== undefined) {
+        if (typeof expr === 'string') {
           setSetting(db, key, expr.trim());
         }
       }
