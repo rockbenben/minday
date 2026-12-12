@@ -9,6 +9,7 @@ import type {
   AiConfigStore,
   AiEndpoint,
   AiMode,
+  AiThinkingLevel,
   ExternalAgentConfig,
   PushConfig,
 } from '../../shared/types.js';
@@ -28,7 +29,8 @@ export function looksMasked(value: string): boolean {
   return value.startsWith('••••');
 }
 
-export function originOf(url: string): string {
+export function originOf(url: unknown): string {
+  if (typeof url !== 'string') return '';
   try {
     return new URL(url.trim()).origin.toLowerCase();
   } catch {
@@ -123,9 +125,11 @@ export function maskAiConfigForClient(cfg: AiConfigStore): AiConfigStore {
   };
 }
 
+const VALID_THINKING_LEVELS = new Set<AiThinkingLevel>(['auto', 'off', 'low', 'medium', 'high']);
+
 export function mergeEndpoint(incoming: AiEndpoint, stored: AiEndpoint | undefined): AiEndpoint {
-  const baseUrl = incoming.baseUrl.trim();
-  const model = incoming.model.trim();
+  const baseUrl = typeof incoming.baseUrl === 'string' ? incoming.baseUrl.trim() : '';
+  const model = typeof incoming.model === 'string' ? incoming.model.trim() : '';
   const protocol = incoming.protocol === 'anthropic' ? 'anthropic' : 'openai';
   const sameOrigin =
     Boolean(stored) &&
@@ -133,7 +137,11 @@ export function mergeEndpoint(incoming: AiEndpoint, stored: AiEndpoint | undefin
     originOf(baseUrl) === originOf(stored!.baseUrl);
 
   const apiKey = resolveSecretInput(incoming.apiKey, stored?.apiKey ?? '', sameOrigin);
-  const reconciled = reconcileThinking(baseUrl, model, incoming.thinking, true, protocol);
+  const thinking =
+    typeof incoming.thinking === 'string' && VALID_THINKING_LEVELS.has(incoming.thinking)
+      ? incoming.thinking
+      : undefined;
+  const reconciled = reconcileThinking(baseUrl, model, thinking, true, protocol);
 
   return {
     protocol,
@@ -150,7 +158,7 @@ export function mergeEndpoint(incoming: AiEndpoint, stored: AiEndpoint | undefin
  * 新 id 在库里查不到旧记录时，退回同源记录，避免只是补 /chat/completions
  * 就把 API Key 清空；跨源照样由 mergeEndpoint 的 sameOrigin 拦下。
  */
-function findStoredEndpointForMerge(
+export function findStoredEndpointForMerge(
   stored: AiConfigStore,
   id: string,
   incoming: AiEndpoint,
@@ -164,12 +172,17 @@ function findStoredEndpointForMerge(
 
 export function mergeAiConfig(incoming: AiConfigStore, stored: AiConfigStore): AiConfigStore {
   const endpoints: Record<string, AiEndpoint> = {};
-  for (const [id, ep] of Object.entries(incoming.endpoints ?? {})) {
-    if (!ep || typeof ep !== 'object') continue;
-    endpoints[id] = mergeEndpoint(ep, findStoredEndpointForMerge(stored, id, ep));
+  if (incoming.endpoints && typeof incoming.endpoints === 'object' && !Array.isArray(incoming.endpoints)) {
+    for (const [id, ep] of Object.entries(incoming.endpoints)) {
+      if (!ep || typeof ep !== 'object' || Array.isArray(ep)) continue;
+      endpoints[id] = mergeEndpoint(ep, findStoredEndpointForMerge(stored, id, ep));
+    }
   }
   return {
-    activeProviderId: incoming.activeProviderId || stored.activeProviderId,
+    activeProviderId:
+      typeof incoming.activeProviderId === 'string' && incoming.activeProviderId
+        ? incoming.activeProviderId
+        : stored.activeProviderId,
     showCodingPlans: Boolean(incoming.showCodingPlans),
     endpoints,
   };

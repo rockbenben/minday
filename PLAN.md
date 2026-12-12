@@ -304,7 +304,7 @@ export const ReviewerResponseSchema = z.object({
 
 ### 6.2 Docker 环境变量与自托管鉴权细节
 
-完整环境变量清单见 [README 的「环境变量」表](README.md)（`PORT`、`DATA_DIR`、`TZ`、`APP_PASSWORD`、`PUID` / `PGID`、`TRUST_PROXY`、`HOST`、`CORS_ORIGINS`、`AI_PROVIDER` / `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL`、`AI_MODE`、`COOKIE_SECRET` / `API_TOKEN`），本文件不再重复维护。
+完整环境变量清单见 [README 的「环境变量」表](README.md)（`PORT`、`DATA_DIR`、`TZ`、`APP_PASSWORD`、`ALLOW_NO_AUTH`、`PUID` / `PGID`、`TRUST_PROXY`、`HOST`、`CORS_ORIGINS`、`AI_PROVIDER` / `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL`、`AI_MODE`、`COOKIE_SECRET` / `API_TOKEN`），本文件不再重复维护。
 
 **自托管安全与局域网兼容铁律**：
 * **局域网 HTTP Cookie 兼容**：签发 `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` 会话 Cookie 时，**仅在请求本身为 HTTPS 或含 `X-Forwarded-Proto: https` 时才附加 `Secure` 属性**（严禁仅因 `NODE_ENV=production` 强加 `Secure`，确保 NAS / 家用服务器通过 `http://192.168.x.x:3000` 直连时登录态正常保存）。
@@ -385,9 +385,11 @@ minday/
 ├── tsconfig.client.json      # 前端类型检查（noUnusedLocals）
 ├── vite.config.ts            # React + @tailwindcss/vite，构建前端至 dist/client，开发态代理 /api
 ├── vitest.config.ts
-├── Dockerfile                # 多阶段构建 -> node:24-bookworm-slim（无编译工具链，内置 HEALTHCHECK）
-├── compose.yaml              # init: true + host.docker.internal 映射 + ./data:/app/data 持久化
-├── .dockerignore / .gitignore / .env.example
+├── Dockerfile                # 多阶段构建 -> node:24-bookworm-slim（无编译工具链，含 gosu 与 HEALTHCHECK）
+├── docker-entrypoint.sh      # 启动时按 PUID/PGID 对齐 /app/data 权限并降权运行
+├── compose.yaml              # init: true + host.docker.internal 映射 + minday_data 命名卷持久化
+├── compose.build.yaml        # 本地从源码构建覆盖文件
+├── .dockerignore / .gitignore
 ├── README.md                 # 使用向文档：部署、配置、限制
 ├── PLAN.md                   # 设计文档：数据模型、AI 流水线、API 契约
 ├── docs/screenshot.png       # README 首屏截图
@@ -432,8 +434,8 @@ minday/
 
 ### Docker 生产打包与运行规范
 
-* **`Dockerfile` 要点**：基于 `node:24-bookworm-slim` 多阶段构建；运行阶段设置 `ENV NODE_ENV=production IN_DOCKER=1`，预先创建 `/app/data` 并赋予权限，内置 `HEALTHCHECK` 请求 `http://127.0.0.1:3000/api/health`。
-* **`compose.yaml` 要点**：开启 `init: true`、`restart: unless-stopped`，配置 `extra_hosts: ["host.docker.internal:host-gateway"]` 以便容器直连宿主机 Ollama / LM Studio，挂载 `${DATA_DIR:-./data}:/app/data`。
+* **`Dockerfile` 要点**：基于 `node:24-bookworm-slim` 多阶段构建；运行阶段设置 `ENV NODE_ENV=production IN_DOCKER=1`，安装 `gosu` 并通过 `docker-entrypoint.sh` 按 `PUID`/`PGID`（默认 `1000:1000`）自动对齐 `/app/data` 权限后降权运行，内置 `HEALTHCHECK` 请求 `http://127.0.0.1:3000/api/health`。
+* **`compose.yaml` 要点**：开启 `init: true`、`restart: unless-stopped`，配置 `extra_hosts: ["host.docker.internal:host-gateway"]` 以便容器直连宿主机 Ollama / LM Studio，默认挂载命名卷 `minday_data:/app/data`（也可按需替换为宿主机目录绝对路径）。
 * **镜像发布流程**：`.github/workflows/docker.yml` 在推送 `v*.*.*` tag 或手动触发时，优先读取 git tag（手动触发回退到 `package.json`）生成 semver tag（`1.2.3` / `1.2` / `1` / `latest`，预发布 tag 不覆盖 `latest`），构建 `linux/amd64` + `linux/arm64` 双架构镜像并推送到 `ghcr.io/rockbenben/minday` 与 Docker Hub（`DOCKERHUB_USERNAME` 变量 + `DOCKERHUB_TOKEN` 密钥）；构建阶段固定在原生平台，arm64 不重复跑 `npm ci` / `tsc` / `vite`。`compose.yaml` 的 `image` 与发布镜像同名，无源码时可直接 `docker compose pull`。
 * **路由优先级与优雅停机**：`/api/*` 未命中一律回 JSON `404`（不回退 `index.html`）；其余 GET 静态托管 `dist/client` 并回退 SPA；收到 `SIGTERM/SIGINT` 时停止 `croner`、关闭 HTTP 监听并等待 `aiJobQueue` 当前执行中的任务落库后干净退出。
 

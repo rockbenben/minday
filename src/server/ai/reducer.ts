@@ -440,12 +440,10 @@ export function applyReducerResult(
         const nextStatus = op.reopen ? 'active' : existing.status;
         const nextSnooze = op.reopen ? null : existing.snooze_until;
         const nextMention = existing.mention_count + (op.increment_mention ? 1 : 0);
-        let nextZombieReason: string | null = null;
-        if ('zombie_reason' in op && op.zombie_reason !== undefined) {
-          nextZombieReason = op.zombie_reason ? op.zombie_reason.trim() || null : null;
-        } else if ('clear_zombie' in op && op.clear_zombie) {
-          nextZombieReason = null;
-        }
+        const nextZombieReason =
+          'zombie_reason' in op && op.zombie_reason
+            ? op.zombie_reason.trim() || null
+            : null;
 
         db.prepare(
           `UPDATE tasks

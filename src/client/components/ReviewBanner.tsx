@@ -95,7 +95,11 @@ export function ReviewDrawer({ open, aiMode, onClose, onReviewGenerated }: Revie
     try {
       const res = await api.triggerReview(type, false);
       if (res.dispatched) {
-        msgApi.success(`已派发「${TYPE_LABEL[type]}」任务，等待外部 Agent 处理`);
+        if (res.webhookError) {
+          msgApi.warning(`已生成「${TYPE_LABEL[type]}」作业，但唤醒 Webhook 失败：${res.webhookError}`);
+        } else {
+          msgApi.success(`已派发「${TYPE_LABEL[type]}」任务，等待外部 Agent 处理`);
+        }
       } else if (res.silent) {
         msgApi.info('当前事项较少，助理判断保持静默（SILENT）');
       } else {

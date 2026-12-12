@@ -19,6 +19,7 @@ import { getTimeContext } from '../time.js';
 import { testAiConnection } from '../ai/protocols.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import {
+  findStoredEndpointForMerge,
   isAiConfigured,
   maskAiConfigForClient,
   maskExternalAgentConfigForClient,
@@ -62,7 +63,7 @@ export function createSettingsRoutes(
   queue: AiJobQueue,
   cron: CronManager,
   env: NodeJS.ProcessEnv,
-  opts: { fetchFn?: typeof fetch; events?: EventHub } = {},
+  opts: { tz?: string; fetchFn?: typeof fetch; events?: EventHub } = {},
 ): Hono {
   const app = new Hono();
 
@@ -77,7 +78,7 @@ export function createSettingsRoutes(
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 
@@ -100,19 +101,23 @@ export function createSettingsRoutes(
         saveAiMode(db, body.aiMode);
       }
 
-      if (body.aiConfig && typeof body.aiConfig === 'object') {
+      if (body.aiConfig && typeof body.aiConfig === 'object' && !Array.isArray(body.aiConfig)) {
         const stored = readAiConfig(db);
         const merged = mergeAiConfig(body.aiConfig as AiConfigStore, stored);
         saveAiConfig(db, merged);
       }
 
-      if (body.pushConfig && typeof body.pushConfig === 'object') {
+      if (body.pushConfig && typeof body.pushConfig === 'object' && !Array.isArray(body.pushConfig)) {
         const storedPush = readPushConfig(db);
         const mergedPush = mergePushConfig(body.pushConfig, storedPush);
         savePushConfig(db, mergedPush);
       }
 
-      if (body.externalAgentConfig && typeof body.externalAgentConfig === 'object') {
+      if (
+        body.externalAgentConfig &&
+        typeof body.externalAgentConfig === 'object' &&
+        !Array.isArray(body.externalAgentConfig)
+      ) {
         const storedExt = readExternalAgentConfig(db);
         const mergedExt = mergeExternalAgentConfig(body.externalAgentConfig, storedExt);
         saveExternalAgentConfig(db, mergedExt);
@@ -151,17 +156,21 @@ export function createSettingsRoutes(
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 
-    if (!body.endpoint || typeof body.endpoint !== 'object') {
+    if (!body.endpoint || typeof body.endpoint !== 'object' || Array.isArray(body.endpoint)) {
       return c.json({ error: '缺少 endpoint 参数' }, 400);
     }
 
     const stored = readAiConfig(db);
     const pid = typeof body.providerId === 'string' ? body.providerId : stored.activeProviderId;
-    const candidate = mergeEndpoint(body.endpoint as AiEndpoint, stored.endpoints[pid]);
+    const candidateEndpoint = body.endpoint as AiEndpoint;
+    const candidate = mergeEndpoint(
+      candidateEndpoint,
+      findStoredEndpointForMerge(stored, pid, candidateEndpoint),
+    );
     const res = await testAiConnection(candidate, {
       fetchFn: opts.fetchFn,
       inDocker: env.IN_DOCKER === '1',
@@ -184,7 +193,7 @@ export function createSettingsRoutes(
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
 
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 
@@ -192,7 +201,7 @@ export function createSettingsRoutes(
     const merged = mergeExternalAgentConfig(body, storedExt);
     const effectivePublicUrl =
       merged.publicUrl || resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env));
-    const timeCtx = getTimeContext();
+    const timeCtx = getTimeContext(opts.tz);
 
     const res = await testExternalAgentWebhook(
       {

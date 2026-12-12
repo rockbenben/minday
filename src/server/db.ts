@@ -119,8 +119,8 @@ export function assertDataDirWritable(dbPath: string): void {
     const code = (err as NodeJS.ErrnoException)?.code ?? 'ERR';
     throw new Error(
       `数据目录 "${dir}" 不可写（${code}），当前进程 UID=${uid}, GID=${gid}。` +
-        `NAS/Docker 部署请将宿主机目录属主设为 ${uid}:${gid}（chown -R ${uid}:${gid} ./data），` +
-        `或在 compose.yaml 中设置 user: "<UID>:<GID>" 为宿主机目录对应的用户 ID。原始错误：${(err as Error).message}`,
+        `NAS/Docker 部署请通过 PUID/PGID（或 compose.yaml 的 user: "<UID>:<GID>"）匹配宿主机目录属主，` +
+        `或将宿主机目录属主设为 ${uid}:${gid}（chown -R ${uid}:${gid} ./data）。原始错误：${(err as Error).message}`,
     );
   }
 }

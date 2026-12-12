@@ -6,11 +6,12 @@ import { createApp } from '../src/server/app.js';
 import { AiJobQueue } from '../src/server/ai/queue.js';
 import { persistReviewResult } from '../src/server/ai/reviewer.js';
 import { saveAiConfig } from '../src/server/ai/settings.js';
+import { assertProductionPassword } from '../src/server/auth.js';
 import { CronManager } from '../src/server/cron.js';
 import { ensureBootstrapSettings, getSetting, openDb } from '../src/server/db.js';
 import { getTimeContext } from '../src/server/time.js';
 
-function createTestContext(opts: { llmReply?: string } = {}) {
+function createTestContext(opts: { llmReply?: string; fetchFn?: typeof fetch } = {}) {
   const env: NodeJS.ProcessEnv = {
     NODE_ENV: 'production',
     APP_PASSWORD: 'secret-password',
@@ -38,6 +39,7 @@ function createTestContext(opts: { llmReply?: string } = {}) {
     cron,
     env,
     tz: 'Asia/Shanghai',
+    fetchFn: opts.fetchFn,
     llmCaller: async () =>
       opts.llmReply ??
       JSON.stringify({
@@ -163,27 +165,61 @@ describe('REST API integration', () => {
       { method: 'POST', headers: { cookie } },
     );
 
-    // Dual-write complete & restore；焦点与打捞标记要能原样带回，撤销才算真撤销
-    db.prepare(`UPDATE tasks SET zombie_reason = '搁置太久' WHERE id = 't_101'`).run();
-    const actRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
+    // 焦点任务即使同时带有 zombie_reason，也不应在「长期滞留打捞」区重复渲染；
+    // 两条任务各自完成并撤销时，应原样恢复各自所属分区标记。
+    db.prepare(`UPDATE tasks SET zombie_reason = '不应在打捞区重复' WHERE id = 't_101'`).run();
+    db.prepare(
+      `INSERT INTO tasks (id, title, context, status, is_focus, zombie_reason, created_at, updated_at)
+       VALUES ('t_102', '长期搁置的打捞任务', '', 'active', 0, '搁置太久', '2026-12-01T09:00:00+08:00', '2026-12-01T09:00:00+08:00')`,
+    ).run();
+
+    const dedupDash = (await (
+      await app.request('http://127.0.0.1:3000/api/dashboard', { headers: { cookie } })
+    ).json()) as {
+      focus_tasks: Array<{ id: string }>;
+      zombie_tasks: Array<{ id: string }>;
+    };
+    expect(dedupDash.focus_tasks.map((t) => t.id)).toEqual(['t_101']);
+    expect(dedupDash.zombie_tasks.map((t) => t.id)).toEqual(['t_102']);
+
+    const actFocusRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ action: 'complete' }),
     });
-    expect(actRes.status).toBe(200);
-    const actJson = (await actRes.json()) as {
-      task: { status: string; is_focus: number; zombie_reason: string | null };
+    expect(actFocusRes.status).toBe(200);
+    const actFocusJson = (await actFocusRes.json()) as {
+      task: { status: string; is_focus: number };
     };
-    expect(actJson.task.status).toBe('done');
-    expect(actJson.task.is_focus).toBe(1);
-    expect(actJson.task.zombie_reason).toBe('搁置太久');
+    expect(actFocusJson.task.status).toBe('done');
+    expect(actFocusJson.task.is_focus).toBe(1);
 
-    const restoreRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
+    const restoreFocusRes = await app.request('http://127.0.0.1:3000/api/tasks/t_101/action', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ action: 'restore' }),
     });
-    expect(restoreRes.status).toBe(200);
+    expect(restoreFocusRes.status).toBe(200);
+
+    const actZombieRes = await app.request('http://127.0.0.1:3000/api/tasks/t_102/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'complete' }),
+    });
+    expect(actZombieRes.status).toBe(200);
+    const actZombieJson = (await actZombieRes.json()) as {
+      task: { status: string; zombie_reason: string | null };
+    };
+    expect(actZombieJson.task.status).toBe('done');
+    expect(actZombieJson.task.zombie_reason).toBe('搁置太久');
+
+    const restoreZombieRes = await app.request('http://127.0.0.1:3000/api/tasks/t_102/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'restore' }),
+    });
+    expect(restoreZombieRes.status).toBe(200);
+
     const restoredDash = (await (
       await app.request('http://127.0.0.1:3000/api/dashboard', { headers: { cookie } })
     ).json()) as {
@@ -191,15 +227,18 @@ describe('REST API integration', () => {
       zombie_tasks: Array<{ id: string; zombie_reason: string | null }>;
     };
     expect(restoredDash.focus_tasks.some((t) => t.id === 't_101')).toBe(true);
-    expect(restoredDash.zombie_tasks.find((t) => t.id === 't_101')?.zombie_reason).toBe('搁置太久');
+    expect(restoredDash.zombie_tasks.map((t) => t.id)).toEqual(['t_102']);
+    expect(restoredDash.zombie_tasks[0]?.zombie_reason).toBe('搁置太久');
 
     const quickLogs = db
       .prepare(`SELECT content, process_status FROM raw_logs WHERE source = 'quick_action' ORDER BY id ASC`)
       .all() as Array<{ content: string; process_status: string }>;
-    expect(quickLogs).toHaveLength(2);
-    expect(quickLogs[0]?.process_status).toBe('skipped');
+    expect(quickLogs).toHaveLength(4);
+    expect(quickLogs.every((l) => l.process_status === 'skipped')).toBe(true);
     expect(quickLogs[0]?.content).toContain('已完成');
     expect(quickLogs[1]?.content).toContain('恢复为活跃任务');
+    expect(quickLogs[2]?.content).toContain('已完成');
+    expect(quickLogs[3]?.content).toContain('恢复为活跃任务');
 
     db.close();
   });
@@ -650,5 +689,125 @@ describe('REST API integration', () => {
       }
       db.close();
     }
+  });
+
+  it('enforces production password guard unless ALLOW_NO_AUTH=1', async () => {
+    expect(() => assertProductionPassword({ NODE_ENV: 'production' })).toThrow();
+    expect(() => assertProductionPassword({ NODE_ENV: 'production', ALLOW_NO_AUTH: '0' })).toThrow();
+    expect(() => assertProductionPassword({ NODE_ENV: 'production', ALLOW_NO_AUTH: 'true' })).toThrow();
+    expect(() => assertProductionPassword({ NODE_ENV: 'production', ALLOW_NO_AUTH: '1' })).not.toThrow();
+    expect(() => assertProductionPassword({ NODE_ENV: 'production', APP_PASSWORD: 'pw' })).not.toThrow();
+    expect(() => assertProductionPassword({ NODE_ENV: 'development' })).not.toThrow();
+
+    const env: NodeJS.ProcessEnv = { NODE_ENV: 'production', ALLOW_NO_AUTH: '1', TZ: 'Asia/Shanghai' };
+    const db = openDb(':memory:');
+    ensureBootstrapSettings(db, env);
+    const queue = new AiJobQueue({ debounceMs: 50, maxWaitMs: 100 });
+    const cron = new CronManager(db, queue, 'Asia/Shanghai');
+    const noAuthApp = createApp({ db, queue, cron, env, tz: 'Asia/Shanghai' });
+
+    const dashRes = await noAuthApp.request('http://127.0.0.1:3000/api/dashboard');
+    expect(dashRes.status).toBe(200);
+    db.close();
+  });
+
+  it('reuses same-origin custom keys on /api/settings/ai/test, rejects malformed settings payloads, and validates positive review IDs', async () => {
+    const llmRequests: Array<{ url: string; auth?: string }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      llmRequests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        auth: headers?.authorization,
+      });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '好' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const { db, app } = createTestContext({ fetchFn: mockFetch });
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    // Save a custom endpoint with a real key
+    const saveRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        aiConfig: {
+          activeProviderId: 'custom:https://proxy.example.com/v1',
+          showCodingPlans: false,
+          endpoints: {
+            'custom:https://proxy.example.com/v1': {
+              protocol: 'openai',
+              baseUrl: 'https://proxy.example.com/v1',
+              apiKey: 'sk-proxy-secret-8888',
+              model: 'my-model',
+            },
+          },
+        },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    // Changing only the path on the same origin changes custom:<url> id; ai/test must still find the stored key
+    const testRes = await app.request('http://127.0.0.1:3000/api/settings/ai/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        providerId: 'custom:https://proxy.example.com/v1/chat/completions',
+        endpoint: {
+          protocol: 'openai',
+          baseUrl: 'https://proxy.example.com/v1/chat/completions',
+          apiKey: '••••8888',
+          model: 'my-model',
+        },
+      }),
+    });
+    expect(testRes.status).toBe(200);
+    expect(llmRequests).toHaveLength(1);
+    expect(llmRequests[0]?.auth).toBe('Bearer sk-proxy-secret-8888');
+
+    // Malformed payloads return 400 (never 500 TypeError)
+    const emptyEpTest = await app.request('http://127.0.0.1:3000/api/settings/ai/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ endpoint: {} }),
+    });
+    expect(emptyEpTest.status).toBe(400);
+
+    const arraySettings = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: '[]',
+    });
+    expect(arraySettings.status).toBe(400);
+
+    const partialSettings = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ aiConfig: { endpoints: { x: {} } } }),
+    });
+    expect(partialSettings.status).toBe(200);
+
+    const arrayWebhookTest = await app.request('http://127.0.0.1:3000/api/settings/agent-webhook/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: '[]',
+    });
+    expect(arrayWebhookTest.status).toBe(400);
+
+    // Malformed review ID returns 400 instead of truncating "12abc" to 12
+    const badReviewRead = await app.request('http://127.0.0.1:3000/api/reviews/12abc/read', {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(badReviewRead.status).toBe(400);
+
+    db.close();
   });
 });

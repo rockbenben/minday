@@ -847,6 +847,45 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     });
     expect(testFail.status).toBe(400);
 
+    // 6. Manual /api/sync and /api/reviews/trigger surface webhookError when webhook fails, and reject malformed job IDs
+    const failHookCtx = setupExternalApp({
+      webhookUrl: 'http://192.168.1.99:18789/fail-endpoint',
+      fetchFn: mockFetch,
+    });
+    const failLogin = await failHookCtx.app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const failCookie = (failLogin.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    const syncFailRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/sync', {
+      method: 'POST',
+      headers: { cookie: failCookie },
+    });
+    expect(syncFailRes.status).toBe(200);
+    const syncFailJson = (await syncFailRes.json()) as { dispatched: boolean; webhookError?: string };
+    expect(syncFailJson.dispatched).toBe(true);
+    expect(syncFailJson.webhookError).toBe('HTTP 502');
+
+    const revFailRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/reviews/trigger', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: failCookie },
+      body: JSON.stringify({ type: 'morning' }),
+    });
+    expect(revFailRes.status).toBe(200);
+    const revFailJson = (await revFailRes.json()) as { dispatched: boolean; webhookError?: string };
+    expect(revFailJson.dispatched).toBe(true);
+    expect(revFailJson.webhookError).toBe('HTTP 502');
+
+    const badJobIdRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/agent/jobs/12abc/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
+      body: '{}',
+    });
+    expect(badJobIdRes.status).toBe(400);
+
+    failHookCtx.db.close();
     ctx.db.close();
   });
 });

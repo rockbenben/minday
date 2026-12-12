@@ -6,6 +6,7 @@ import type { AiJobQueue } from '../ai/queue.js';
 import type { LlmCaller } from '../ai/reducer.js';
 import { runReview } from '../ai/reviewer.js';
 import { readAiMode } from '../ai/settings.js';
+import { parsePositiveIntId } from '../db.js';
 import type { EventHub } from '../events.js';
 import { resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
 import { getTimeContext } from '../time.js';
@@ -41,8 +42,8 @@ export function createReviewRoutes(
   });
 
   app.post('/:id/read', (c) => {
-    const id = Number.parseInt(c.req.param('id'), 10);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveIntId(c.req.param('id'));
+    if (id === null) {
       return c.json({ error: '无效的简报 ID' }, 400);
     }
     const timeCtx = getTimeContext(opts.tz);
@@ -87,7 +88,7 @@ export function createReviewRoutes(
           `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
         )
         .get() as { cnt: number } | undefined;
-      await dispatchExternalAgentWebhook(
+      const webhook = await dispatchExternalAgentWebhook(
         db,
         {
           event: `manual.${parsed.data}`,
@@ -107,6 +108,7 @@ export function createReviewRoutes(
         review: null,
         dispatched: true,
         job,
+        ...(webhook.error ? { webhookError: webhook.error } : {}),
       });
     }
 

@@ -9,7 +9,7 @@ minday 是一个单容器自托管的 AI 思考记录系统：Hono + `node:sqlit
 - `npm run typecheck`：三份 tsconfig 的全量类型检查
 - `npm test`：Vitest 单测（`tests/*.test.ts`，直接打内存库 API）
 - `npm run build`：构建 `dist/client` 与 `dist/server`
-- `npm start`：运行构建产物；只有 `NODE_ENV=production` 才托管 `dist/client`，该模式必须设置 `APP_PASSWORD`（否则拒绝启动）
+- `npm start`：运行构建产物；只有 `NODE_ENV=production` 才托管 `dist/client`，该模式必须设置 `APP_PASSWORD`（否则拒绝启动，除非显式设置 `ALLOW_NO_AUTH=1`）
 
 ## 目录
 

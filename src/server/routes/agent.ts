@@ -84,8 +84,8 @@ export function createAgentRoutes(
   });
 
   app.post('/jobs/:id/claim', async (c) => {
-    const id = Number.parseInt(c.req.param('id'), 10);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveIntId(c.req.param('id'));
+    if (id === null) {
       return c.json({ error: '无效的作业 ID' }, 400);
     }
     let body: { agent_name?: unknown; lease_seconds?: unknown } = {};
@@ -124,8 +124,8 @@ export function createAgentRoutes(
   });
 
   app.post('/jobs/:id/complete', (c) => {
-    const id = Number.parseInt(c.req.param('id'), 10);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveIntId(c.req.param('id'));
+    if (id === null) {
       return c.json({ error: '无效的作业 ID' }, 400);
     }
     const timeCtx = getTimeContext(opts.tz);
@@ -140,8 +140,8 @@ export function createAgentRoutes(
   });
 
   app.post('/jobs/:id/fail', async (c) => {
-    const id = Number.parseInt(c.req.param('id'), 10);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveIntId(c.req.param('id'));
+    if (id === null) {
       return c.json({ error: '无效的作业 ID' }, 400);
     }
     let body: { error_detail?: unknown } = {};

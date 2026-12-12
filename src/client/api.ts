@@ -94,7 +94,13 @@ export const api = {
     }),
 
   syncNow: () =>
-    request<{ ok: boolean; mode?: string; dispatched?: boolean; job?: AgentJobItem }>('/api/sync', {
+    request<{
+      ok: boolean;
+      mode?: string;
+      dispatched?: boolean;
+      job?: AgentJobItem;
+      webhookError?: string;
+    }>('/api/sync', {
       method: 'POST',
     }),
 
@@ -111,6 +117,7 @@ export const api = {
       pushErrors?: string[];
       dispatched?: boolean;
       job?: AgentJobItem;
+      webhookError?: string;
     }>('/api/reviews/trigger', {
       method: 'POST',
       body: JSON.stringify({ type, dry_run: dryRun }),

@@ -60,6 +60,7 @@ export function buildDashboardData(
     .prepare(
       `${TASK_SELECT}
        WHERE t.status = 'active'
+         AND t.is_focus = 0
          AND t.zombie_reason IS NOT NULL
          AND t.zombie_reason != ''
        ORDER BY t.updated_at ASC`,

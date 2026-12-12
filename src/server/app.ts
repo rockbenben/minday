@@ -273,7 +273,7 @@ export function createApp(deps: AppDependencies): Hono {
           `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
         )
         .get() as { cnt: number } | undefined;
-      await dispatchExternalAgentWebhook(
+      const webhook = await dispatchExternalAgentWebhook(
         deps.db,
         {
           event: 'manual.reduce',
@@ -286,7 +286,13 @@ export function createApp(deps: AppDependencies): Hono {
       );
       events.emit('jobs', { jobId: job.id, jobType: 'reduce' });
       events.emit('dashboard');
-      return c.json({ ok: true, mode: 'external', dispatched: true, job });
+      return c.json({
+        ok: true,
+        mode: 'external',
+        dispatched: true,
+        job,
+        ...(webhook.error ? { webhookError: webhook.error } : {}),
+      });
     }
 
     const problem = configProblem(getActiveAiEndpoint(deps.db));
@@ -327,6 +333,7 @@ export function createApp(deps: AppDependencies): Hono {
   app.route(
     '/api/settings',
     createSettingsRoutes(deps.db, deps.queue, deps.cron, env, {
+      tz,
       fetchFn: deps.fetchFn,
       events,
     }),

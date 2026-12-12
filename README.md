@@ -6,6 +6,8 @@
 
 [⬇ 三步部署](#快速开始) · [Releases](https://github.com/rockbenben/minday/releases)
 
+![minday 看板：顶部捕获框、晨间定调简报卡与今日焦点任务](docs/screenshot.png)
+
 单 Docker 容器自托管的 AI 思考记录与主动回顾系统。数据与配置全部存在你自己的一个 `app.db` 里，AI 请求由你的容器直接发往所选厂商，没有中转服务器，也没有遥测。给愿意自己跑一个轻量容器、又不想把日常碎碎念交给云端 SaaS 的人：不用建项目、不用填表单，也不用挑标签——它记得住你的背景，也会在合适的时候把该做的事递回你眼前。
 
 ## 核心优势
@@ -37,7 +39,7 @@ curl -fsSLO https://raw.githubusercontent.com/rockbenben/minday/main/compose.yam
 docker compose up -d
 ```
 
-使用 Portainer、Dockge、群晖 Container Manager、1Panel、Unraid 等面板时，直接复制 [compose.yaml](https://www.google.com/search?q=compose.yaml) 内容粘贴、改好 `APP_PASSWORD` 即可一键部署——容器启动时会自动修正数据目录属主并降权为非 root 运行，无需手动 `chown`。
+使用 Portainer、Dockge、群晖 Container Manager、1Panel、Unraid 等面板时，直接复制 [compose.yaml](compose.yaml) 内容粘贴、改好 `APP_PASSWORD` 即可一键部署——容器启动时会自动修正数据目录属主并降权为非 root 运行，无需手动 `chown`。
 
 打开 `http://<NAS-IP>:3000`，输入密码。先到右上角「设置」配一个模型——没配模型时记录会先安全入库排队，输入框会提示「未配置 AI · 去设置」。
 

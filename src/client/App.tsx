@@ -148,7 +148,11 @@ function Workbench() {
     try {
       const res = await api.syncNow();
       if (res.dispatched) {
-        msgApi.success('已派发整理任务给外部 Agent');
+        if (res.webhookError) {
+          msgApi.warning(`已生成整理作业，但唤醒 Webhook 失败：${res.webhookError}`);
+        } else {
+          msgApi.success('已派发整理任务给外部 Agent');
+        }
       }
       await fetchDashboard();
     } catch (err) {
