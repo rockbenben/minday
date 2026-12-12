@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Divider, Drawer, Input, Radio, Tag, message } from 'antd';
+import {
+  Alert,
+  Button,
+  Collapse,
+  Divider,
+  Drawer,
+  Input,
+  Modal,
+  Radio,
+  Tag,
+  message,
+} from 'antd';
 import {
   ApiOutlined,
   CopyOutlined,
@@ -20,6 +31,7 @@ import type {
 import { copyToClipboard } from '../utils/clipboard.js';
 import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
 import { AiSettingsSection } from './AiSettingsSection.js';
+import { ScheduleSettingsSection } from './ScheduleSettingsSection.js';
 import { SecretInput } from './SecretInput.js';
 
 interface SettingsDrawerProps {
@@ -52,6 +64,8 @@ export function SettingsDrawer({
     webhookSecret: '',
     publicUrl: '',
   });
+  const [pushActiveKeys, setPushActiveKeys] = useState<string[]>([]);
+  const [manualCopy, setManualCopy] = useState<{ label: string; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
@@ -72,6 +86,13 @@ export function SettingsDrawer({
       setCronSalvage(res.cronSalvage);
       setPushConfig(res.pushConfig);
       setExternalAgentConfig(res.externalAgentConfig);
+      const hasAnyPush = Boolean(
+        res.pushConfig.barkUrl.trim() ||
+          res.pushConfig.webhookUrl.trim() ||
+          res.pushConfig.telegramBotToken.trim() ||
+          res.pushConfig.telegramChatId.trim(),
+      );
+      setPushActiveKeys(hasAnyPush ? ['push'] : []);
       setWebhookTestResult(null);
     } catch (err) {
       msgApi.error((err as Error).message);
@@ -100,6 +121,9 @@ export function SettingsDrawer({
       setStored(updated);
       setAiMode(updated.aiMode);
       setAiConfig(updated.aiConfig);
+      setCronMorning(updated.cronMorning);
+      setCronEvening(updated.cronEvening);
+      setCronSalvage(updated.cronSalvage);
       setPushConfig(updated.pushConfig);
       setExternalAgentConfig(updated.externalAgentConfig);
       msgApi.success('设置已保存并热生效');
@@ -143,12 +167,20 @@ export function SettingsDrawer({
     }
   };
 
-  const copyText = async (val: string, label: string) => {
-    const ok = await copyToClipboard(val);
+  const copyText = async (
+    val: string,
+    label: string,
+    anchorEl?: HTMLElement | null,
+  ) => {
+    if (!val) {
+      msgApi.warning(`暂无可复制的${label}`);
+      return;
+    }
+    const ok = await copyToClipboard(val, anchorEl);
     if (ok) {
       msgApi.success(`已复制${label}`);
     } else {
-      msgApi.warning('浏览器未授予剪贴板权限，请手动复制');
+      setManualCopy({ label, text: val });
     }
   };
 
@@ -185,6 +217,12 @@ export function SettingsDrawer({
   const skillCmdSnippet = stored
     ? `curl -H "Authorization: Bearer ${stored.apiToken}" ${effectiveBaseUrl}/api/agent/skill -o SKILL.md`
     : '';
+
+  const configuredPushLabels = [
+    pushConfig.barkUrl.trim() ? 'Bark' : '',
+    pushConfig.webhookUrl.trim() ? 'Webhook' : '',
+    pushConfig.telegramBotToken.trim() || pushConfig.telegramChatId.trim() ? 'Telegram' : '',
+  ].filter(Boolean);
 
   return (
     <Drawer
@@ -240,7 +278,7 @@ export function SettingsDrawer({
                 type="info"
                 showIcon
                 title="当前为外部 Agent 托管模式（全功能托管）"
-                description="内置 API 调用已彻底关闭（零 API 额度消耗）。页面捕获、手动触发与下方 Cron 调度会自动生成排队作业（/api/agent/jobs）并触发可选 Webhook 唤醒，外部 Agent 可通过 REST 或 Streamable HTTP MCP（/api/mcp）托管全部整理、回顾、任务与调度功能。"
+                description="内置模型调用已关闭（零 API 额度消耗）。页面记录、手动整理与上方定时简报都会自动生成任务队列，外部助手可通过 MCP 或 HTTP 接口完成整理、简报与任务管理。"
               />
             )}
           </div>
@@ -257,56 +295,26 @@ export function SettingsDrawer({
             </>
           )}
 
-          <div className="space-y-3">
-            <div className="text-sm font-medium text-zinc-200">
-              主动简报 Cron 调度
-              <span className="ml-2 text-xs font-normal text-zinc-500">
-                {aiMode === 'external'
-                  ? '（外部模式下到点自动生成待办作业并触发唤醒 Webhook）'
-                  : '（到点自动调用内置模型生成简报）'}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">晨间定调</div>
-                <Input
-                  name="minday-cron-morning"
-                  {...NO_AUTOFILL_INPUT_PROPS}
-                  value={cronMorning}
-                  onChange={(e) => setCronMorning(e.target.value)}
-                  placeholder="0 9 * * *"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">晚间捡漏</div>
-                <Input
-                  name="minday-cron-evening"
-                  {...NO_AUTOFILL_INPUT_PROPS}
-                  value={cronEvening}
-                  onChange={(e) => setCronEvening(e.target.value)}
-                  placeholder="0 21 * * *"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">僵尸打捞</div>
-                <Input
-                  name="minday-cron-salvage"
-                  {...NO_AUTOFILL_INPUT_PROPS}
-                  value={cronSalvage}
-                  onChange={(e) => setCronSalvage(e.target.value)}
-                  placeholder="0 20 */3 * *"
-                />
-              </div>
-            </div>
-          </div>
+          <ScheduleSettingsSection
+            aiMode={aiMode}
+            cronMorning={cronMorning}
+            cronEvening={cronEvening}
+            cronSalvage={cronSalvage}
+            onChangeMorning={setCronMorning}
+            onChangeEvening={setCronEvening}
+            onChangeSalvage={setCronSalvage}
+          />
 
           {aiMode === 'external' && (
             <>
               <Divider className="!my-4" />
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-medium text-zinc-200">
-                    外部 Agent 唤醒 Webhook（可选，不填则由外部 Agent 定时轮询 /api/agent/jobs）
+                  <div>
+                    <div className="text-sm font-medium text-zinc-200">主动唤醒通知（可选）</div>
+                    <div className="text-xs text-zinc-500">
+                      不填也可以，外部助手可定时主动来拉取任务
+                    </div>
                   </div>
                   <Button
                     size="small"
@@ -320,7 +328,7 @@ export function SettingsDrawer({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <div className="mb-1 text-xs text-zinc-400">Agent 唤醒 Webhook URL</div>
+                    <div className="mb-1 text-xs text-zinc-400">唤醒地址（Webhook URL）</div>
                     <Input
                       name="minday-agent-hook-url"
                       inputMode="url"
@@ -337,9 +345,7 @@ export function SettingsDrawer({
                     />
                   </div>
                   <div>
-                    <div className="mb-1 text-xs text-zinc-400">
-                      Webhook Secret（HMAC-SHA256 签名 + Bearer）
-                    </div>
+                    <div className="mb-1 text-xs text-zinc-400">签名密钥（可选）</div>
                     <SecretInput
                       name="minday-agent-hook-sig"
                       value={externalAgentConfig.webhookSecret}
@@ -350,7 +356,7 @@ export function SettingsDrawer({
                         });
                         setWebhookTestResult(null);
                       }}
-                      placeholder="可选，未改动打码串将保留原密钥"
+                      placeholder="未改动打码串将保留原密钥"
                     />
                   </div>
                 </div>
@@ -367,65 +373,98 @@ export function SettingsDrawer({
 
           <Divider className="!my-4" />
 
-          <div className="space-y-3">
-            <div className="text-sm font-medium text-zinc-200">
-              可选外部单向推送（页面已有简报卡，可按需留空）
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">Bark 推送地址</div>
-                <Input
-                  name="minday-push-bark-url"
-                  inputMode="url"
-                  {...NO_AUTOFILL_INPUT_PROPS}
-                  value={pushConfig.barkUrl}
-                  onChange={(e) => setPushConfig({ ...pushConfig, barkUrl: e.target.value })}
-                  placeholder="https://api.day.app/<key>/"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">通用 Webhook URL</div>
-                <Input
-                  name="minday-push-hook-url"
-                  inputMode="url"
-                  {...NO_AUTOFILL_INPUT_PROPS}
-                  value={pushConfig.webhookUrl}
-                  onChange={(e) => setPushConfig({ ...pushConfig, webhookUrl: e.target.value })}
-                  placeholder="https://example.com/hook"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">Telegram Bot Token</div>
-                <SecretInput
-                  name="minday-push-tg-bot"
-                  value={pushConfig.telegramBotToken}
-                  onChange={(e) =>
-                    setPushConfig({ ...pushConfig, telegramBotToken: e.target.value })
-                  }
-                  placeholder="可选"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-zinc-400">Telegram Chat ID</div>
-                <Input
-                  name="minday-push-tg-chat"
-                  {...NO_AUTOFILL_INPUT_PROPS}
-                  value={pushConfig.telegramChatId}
-                  onChange={(e) =>
-                    setPushConfig({ ...pushConfig, telegramChatId: e.target.value })
-                  }
-                  placeholder="可选"
-                />
-              </div>
-            </div>
-          </div>
+          <Collapse
+            ghost
+            size="small"
+            activeKey={pushActiveKeys}
+            onChange={(keys) => setPushActiveKeys(keys)}
+            items={[
+              {
+                key: 'push',
+                label: (
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-medium text-zinc-200">消息推送（可选）</span>
+                    <Tag
+                      color={configuredPushLabels.length > 0 ? 'green' : 'default'}
+                      className="!m-0 text-[11px]"
+                    >
+                      {configuredPushLabels.length > 0
+                        ? configuredPushLabels.join(' · ')
+                        : '未配置'}
+                    </Tag>
+                  </div>
+                ),
+                children: (
+                  <div className="space-y-3 pt-1">
+                    <div className="text-xs text-zinc-500">
+                      页面顶部已有简报卡；如需同步推送到手机或即时通讯软件，可按需填写以下渠道。
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <div className="mb-1 text-xs text-zinc-400">Bark 推送地址</div>
+                        <Input
+                          name="minday-push-bark-url"
+                          inputMode="url"
+                          {...NO_AUTOFILL_INPUT_PROPS}
+                          value={pushConfig.barkUrl}
+                          onChange={(e) =>
+                            setPushConfig({ ...pushConfig, barkUrl: e.target.value })
+                          }
+                          placeholder="https://api.day.app/<key>/"
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 text-xs text-zinc-400">通用 Webhook URL</div>
+                        <Input
+                          name="minday-push-hook-url"
+                          inputMode="url"
+                          {...NO_AUTOFILL_INPUT_PROPS}
+                          value={pushConfig.webhookUrl}
+                          onChange={(e) =>
+                            setPushConfig({ ...pushConfig, webhookUrl: e.target.value })
+                          }
+                          placeholder="https://example.com/hook"
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 text-xs text-zinc-400">Telegram Bot Token</div>
+                        <SecretInput
+                          name="minday-push-tg-bot"
+                          value={pushConfig.telegramBotToken}
+                          onChange={(e) =>
+                            setPushConfig({ ...pushConfig, telegramBotToken: e.target.value })
+                          }
+                          placeholder="可选"
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 text-xs text-zinc-400">Telegram Chat ID</div>
+                        <Input
+                          name="minday-push-tg-chat"
+                          {...NO_AUTOFILL_INPUT_PROPS}
+                          value={pushConfig.telegramChatId}
+                          onChange={(e) =>
+                            setPushConfig({ ...pushConfig, telegramChatId: e.target.value })
+                          }
+                          placeholder="可选"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ),
+              },
+            ]}
+          />
 
           <Divider className="!my-4" />
 
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-medium text-zinc-200">
-                外部 Agent 与局域网 NAS 接入（Bearer Token）
+              <div>
+                <div className="text-sm font-medium text-zinc-200">外部助手与快捷接入</div>
+                <div className="text-xs text-zinc-500">
+                  连接 Claude Code、Codex、OpenClaw 或快捷指令
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -433,28 +472,34 @@ export function SettingsDrawer({
                   type="primary"
                   ghost
                   icon={<RobotOutlined />}
-                  onClick={() => void copyText(agentPromptSnippet, '外部 Agent 接入指令')}
+                  onClick={(e) =>
+                    void copyText(agentPromptSnippet, '外部 Agent 接入指令', e.currentTarget)
+                  }
                 >
                   复制接入指令
                 </Button>
                 <Button
                   size="small"
                   icon={<ApiOutlined />}
-                  onClick={() => void copyText(mcpConfigSnippet, 'MCP 配置 JSON')}
+                  onClick={(e) =>
+                    void copyText(mcpConfigSnippet, 'MCP 配置 JSON', e.currentTarget)
+                  }
                 >
                   复制 MCP 配置
                 </Button>
                 <Button
                   size="small"
                   icon={<DownloadOutlined />}
-                  onClick={() => void copyText(skillCmdSnippet, 'Skill 下载命令')}
+                  onClick={(e) =>
+                    void copyText(skillCmdSnippet, 'Skill 下载命令', e.currentTarget)
+                  }
                 >
                   复制 Skill 命令
                 </Button>
                 <Button
                   size="small"
                   icon={<CopyOutlined />}
-                  onClick={() => void copyText(stored.apiToken, 'Token')}
+                  onClick={(e) => void copyText(stored.apiToken, 'Token', e.currentTarget)}
                 >
                   复制 Token
                 </Button>
@@ -471,9 +516,7 @@ export function SettingsDrawer({
             </div>
 
             <div>
-              <div className="mb-1 text-xs text-zinc-400">
-                对外访问地址（PUBLIC_URL，选填，默认使用当前浏览器地址）
-              </div>
+              <div className="mb-1 text-xs text-zinc-400">对外访问地址（选填）</div>
               <Input
                 name="minday-public-url"
                 inputMode="url"
@@ -487,6 +530,9 @@ export function SettingsDrawer({
                 }
                 placeholder={window.location.origin}
               />
+              <div className="mt-1 text-[11px] text-zinc-500">
+                默认使用当前浏览器地址；跨设备或 NAS 访问时可填局域网地址或域名
+              </div>
               {stored.lanUrls.length > 0 ? (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] text-zinc-500">检测到局域网地址：</span>
@@ -511,22 +557,86 @@ export function SettingsDrawer({
               )}
             </div>
 
-            <Input
-              name="minday-bearer-readonly"
-              {...NO_AUTOFILL_INPUT_PROPS}
-              readOnly
-              value={stored.apiToken}
-              className="font-mono text-xs"
+            <Collapse
+              ghost
+              size="small"
+              items={[
+                {
+                  key: 'advanced-access',
+                  label: (
+                    <span className="text-xs text-zinc-400">
+                      查看 Token 与接口示例（curl / 端点）
+                    </span>
+                  ),
+                  children: (
+                    <div className="space-y-2.5 pt-1">
+                      <div>
+                        <div className="mb-1 text-xs text-zinc-400">Bearer Token</div>
+                        <Input
+                          name="minday-bearer-readonly"
+                          {...NO_AUTOFILL_INPUT_PROPS}
+                          readOnly
+                          value={stored.apiToken}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        MCP：POST /api/mcp · 作业队列：GET /api/agent/jobs · 协议：GET /api/agent/guide · Skill：GET /api/agent/skill · 实时流：GET /api/events
+                      </div>
+                      <div className="relative">
+                        <div className="mb-1 flex items-center justify-between">
+                          <span className="text-xs text-zinc-400">快速记一条（curl 示例）</span>
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={<CopyOutlined />}
+                            className="!px-1 !text-xs"
+                            onClick={(e) => void copyText(curlSnippet, 'curl 示例', e.currentTarget)}
+                          >
+                            复制 curl
+                          </Button>
+                        </div>
+                        <pre className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-[11px] text-zinc-400 overflow-x-auto m-0">
+                          {curlSnippet}
+                        </pre>
+                      </div>
+                    </div>
+                  ),
+                },
+              ]}
             />
-            <div className="text-[11px] text-zinc-500">
-              MCP：POST /api/mcp · 作业队列：GET /api/agent/jobs · 协议：GET /api/agent/guide · Skill：GET /api/agent/skill · 实时流：GET /api/events
-            </div>
-            <pre className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-[11px] text-zinc-400 overflow-x-auto m-0">
-              {curlSnippet}
-            </pre>
           </div>
         </div>
       )}
+
+      <Modal
+        title={`手动复制${manualCopy?.label ?? ''}`}
+        open={Boolean(manualCopy)}
+        onCancel={() => setManualCopy(null)}
+        footer={[
+          <Button key="close" type="primary" onClick={() => setManualCopy(null)}>
+            关闭
+          </Button>,
+        ]}
+        destroyOnHidden
+      >
+        <div className="space-y-2">
+          <div className="text-xs text-zinc-400">
+            当前浏览器环境限制了自动写入剪贴板，请全选下方内容后按 Ctrl+C / Cmd+C 复制：
+          </div>
+          <Input.TextArea
+            name="minday-manual-copy"
+            {...NO_AUTOFILL_INPUT_PROPS}
+            readOnly
+            autoFocus
+            value={manualCopy?.text ?? ''}
+            rows={6}
+            className="font-mono text-xs"
+            onFocus={(e) => e.currentTarget.select()}
+            onClick={(e) => e.currentTarget.select()}
+          />
+        </div>
+      </Modal>
     </Drawer>
   );
 }

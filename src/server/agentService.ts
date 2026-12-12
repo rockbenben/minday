@@ -62,7 +62,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 6. \`POST /api/logs\` & \`GET /api/logs\`：写入新记录或分页检索不可变原始记录流（支持 \`from\`, \`to\`, \`status\`, \`q\`, \`limit\`, \`offset\`）。
 7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore\`）。
 8. \`GET /api/agent/memories\` / \`POST /api/agent/memories/:id/archive|restore\`：管理个人背景记忆。
-9. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`）。
+9. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`；将某项 Cron 设为空字符串 \`""\` 可关闭该定时简报）。
 10. \`GET /api/agent/skill\`：导出即用 \`SKILL.md\`。
 
 ### 方式 C：Webhook 唤醒（可选）

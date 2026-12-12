@@ -266,14 +266,15 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'minday_update_settings',
-    description: 'Update non-secret minday settings (aiMode, cronMorning, cronEvening, cronSalvage, publicUrl).',
+    description:
+      'Update non-secret minday settings (aiMode, cronMorning, cronEvening, cronSalvage, publicUrl). Pass "" for a cron field to disable that scheduled briefing.',
     inputSchema: {
       type: 'object',
       properties: {
         aiMode: { type: 'string', enum: ['api', 'external'] },
-        cronMorning: { type: 'string' },
-        cronEvening: { type: 'string' },
-        cronSalvage: { type: 'string' },
+        cronMorning: { type: 'string', description: '5-field cron expression, or "" to disable.' },
+        cronEvening: { type: 'string', description: '5-field cron expression, or "" to disable.' },
+        cronSalvage: { type: 'string', description: '5-field cron expression, or "" to disable.' },
         publicUrl: { type: 'string' },
       },
     },

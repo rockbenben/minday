@@ -296,13 +296,13 @@ export function ensureBootstrapSettings(db: DatabaseSync, env: NodeJS.ProcessEnv
       const secret = env.COOKIE_SECRET?.trim() || randomBytes(32).toString('hex');
       setSetting(db, 'cookie_secret', secret);
     }
-    if (!getSetting(db, 'cron_morning')) {
+    if (getSetting(db, 'cron_morning') === null) {
       setSetting(db, 'cron_morning', '0 9 * * *');
     }
-    if (!getSetting(db, 'cron_evening')) {
+    if (getSetting(db, 'cron_evening') === null) {
       setSetting(db, 'cron_evening', '0 21 * * *');
     }
-    if (!getSetting(db, 'cron_salvage')) {
+    if (getSetting(db, 'cron_salvage') === null) {
       setSetting(db, 'cron_salvage', '0 20 */3 * *');
     }
     if (getSetting(db, 'daily_brief') === null) {

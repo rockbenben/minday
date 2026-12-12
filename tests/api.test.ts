@@ -725,7 +725,7 @@ describe('REST API integration', () => {
       );
     };
 
-    const { db, app } = createTestContext({ fetchFn: mockFetch });
+    const { db, app, env } = createTestContext({ fetchFn: mockFetch });
     const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -859,6 +859,47 @@ describe('REST API integration', () => {
       headers: { cookie },
     });
     expect(badReviewRead.status).toBe(400);
+
+    // Empty cron strings disable individual scheduled briefings and survive bootstrap restart checks
+    const disableCronRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        cronMorning: '',
+        cronEvening: '30 21 * * 1-5',
+        cronSalvage: '',
+      }),
+    });
+    expect(disableCronRes.status).toBe(200);
+    const disabledBody = (await disableCronRes.json()) as {
+      cronMorning: string;
+      cronEvening: string;
+      cronSalvage: string;
+    };
+    expect(disabledBody.cronMorning).toBe('');
+    expect(disabledBody.cronEvening).toBe('30 21 * * 1-5');
+    expect(disabledBody.cronSalvage).toBe('');
+
+    const { ensureBootstrapSettings } = await import('../src/server/db.js');
+    ensureBootstrapSettings(db, env);
+    const afterBootstrapRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      headers: { cookie },
+    });
+    const afterBootstrap = (await afterBootstrapRes.json()) as {
+      cronMorning: string;
+      cronEvening: string;
+      cronSalvage: string;
+    };
+    expect(afterBootstrap.cronMorning).toBe('');
+    expect(afterBootstrap.cronEvening).toBe('30 21 * * 1-5');
+    expect(afterBootstrap.cronSalvage).toBe('');
+
+    const invalidCronRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ cronMorning: 'not a cron' }),
+    });
+    expect(invalidCronRes.status).toBe(400);
 
     db.close();
   });

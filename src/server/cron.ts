@@ -12,7 +12,7 @@ import { getTimeContext, resolveTimeZone } from './time.js';
 
 export function validateCronExpr(expr: string): string | null {
   const trimmed = expr.trim();
-  if (!trimmed) return 'Cron 表达式不能为空';
+  if (!trimmed) return null;
   try {
     new CronPattern(trimmed);
     return null;
@@ -54,6 +54,7 @@ export class CronManager {
     ];
 
     for (const entry of entries) {
+      if (!entry.expr.trim()) continue;
       const err = validateCronExpr(entry.expr);
       if (err) {
         console.warn(`[cron] 无效的 ${entry.type} 表达式 "${entry.expr}"：${err}`);

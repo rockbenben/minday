@@ -6,6 +6,7 @@ import { ConfigProvider } from 'antd';
 import { describe, expect, it } from 'vitest';
 import { AiSettingsSection } from '../src/client/components/AiSettingsSection.js';
 import { LoginView } from '../src/client/components/LoginView.js';
+import { ScheduleSettingsSection } from '../src/client/components/ScheduleSettingsSection.js';
 import { SecretInput } from '../src/client/components/SecretInput.js';
 import type { AiConfigStore } from '../src/shared/types.js';
 
@@ -111,6 +112,34 @@ describe('client autofill protection', () => {
     expect(html).toMatch(/autocomplete="current-password"/i);
   });
 
+  it('renders ScheduleSettingsSection with plain-language schedule summaries by default', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        ConfigProvider,
+        {
+          input: { autoComplete: 'off' },
+          textArea: { autoComplete: 'off' },
+          select: { autoComplete: 'off' },
+        },
+        React.createElement(ScheduleSettingsSection, {
+          aiMode: 'api',
+          cronMorning: '0 9 * * *',
+          cronEvening: '0 21 * * *',
+          cronSalvage: '0 20 */3 * *',
+          onChangeMorning: () => undefined,
+          onChangeEvening: () => undefined,
+          onChangeSalvage: () => undefined,
+        }),
+      ),
+    );
+
+    expect(html).toContain('定时简报');
+    expect(html).toContain('每天 09:00');
+    expect(html).toContain('每天 21:00');
+    expect(html).toContain('每 3 天 20:00');
+    expect(html).not.toContain('minday-cron-morning');
+  });
+
   it('enforces source-level regression guards across client components and CSS', () => {
     const tsxFiles = collectTsxFiles(CLIENT_DIR);
     for (const file of tsxFiles) {
@@ -134,6 +163,7 @@ describe('client autofill protection', () => {
 
     const guardedFiles = [
       path.join(CLIENT_DIR, 'components/SettingsDrawer.tsx'),
+      path.join(CLIENT_DIR, 'components/ScheduleSettingsSection.tsx'),
       path.join(CLIENT_DIR, 'components/AiSettingsSection.tsx'),
       path.join(CLIENT_DIR, 'components/LogDrawer.tsx'),
     ];

@@ -101,7 +101,7 @@ export function ReviewDrawer({ open, aiMode, onClose, onReviewGenerated }: Revie
           msgApi.success(`已派发「${TYPE_LABEL[type]}」任务，等待外部 Agent 处理`);
         }
       } else if (res.silent) {
-        msgApi.info('当前事项较少，助理判断保持静默（SILENT）');
+        msgApi.info('当前事项较少，暂时没有需要打扰你的提醒');
       } else {
         msgApi.success(`已生成${TYPE_LABEL[type]}简报`);
       }
