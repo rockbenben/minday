@@ -19,25 +19,25 @@
 
 ## 支持范围
 
-| 方面       | 支持                                                                                           |
-| ---------- | ---------------------------------------------------------------------------------------------- |
-| 部署       | 单文件 `compose.yaml` 部署，Docker `amd64 / arm64` 双架构；或 Node.js 24+ 跑源码               |
-| 数据       | 单个 SQLite 文件（默认 `./data/app.db`，WAL 模式）                                             |
-| 模型       | 30+ 家厂商，OpenAI 兼容与 Anthropic 原生双协议；本机 Ollama / LM Studio 也能接                 |
+| 方面 | 支持 |
+| --- | --- |
+| 部署 | 单文件 `compose.yaml` 部署，Docker `amd64 / arm64` 双架构；或 Node.js 24+ 跑源码 |
+| 数据 | 单个 SQLite 文件（容器内 `/app/data/app.db`，默认持久化在命名卷 `minday_data`） |
+| 模型 | 30+ 家厂商，OpenAI 兼容与 Anthropic 原生双协议；本机 Ollama / LM Studio 也能接 |
 | 外部 Agent | REST API、Streamable HTTP MCP（`/api/mcp`）与签名 Webhook，可接 Claude Code / Codex / OpenClaw |
-| 提醒       | 页面内简报卡（SSE 实时同步）；Bark、Webhook、Telegram 可选单向推送                             |
-| 浏览器     | 现代浏览器；架在 HTTPS 后面可加到主屏（PWA），裸 HTTP 就是普通网页                             |
+| 提醒 | 页面内简报卡（SSE 实时同步）；Bark、Webhook、Telegram 可选单向推送 |
+| 浏览器 | 现代浏览器；架在 HTTPS 后面可加到主屏（PWA），裸 HTTP 就是普通网页 |
 
 ## 快速开始
 
 ```bash
-mkdir -p minday/data && cd minday
+mkdir -p minday && cd minday
 curl -fsSLO https://raw.githubusercontent.com/rockbenben/minday/main/compose.yaml
 # 编辑 compose.yaml，把 APP_PASSWORD 改成你的登录密码，然后启动
 docker compose up -d
 ```
 
-使用群晖 Container Manager、Portainer、Dockge、1Panel、Unraid 等面板时，直接复制 [compose.yaml](https://www.google.com/search?q=compose.yaml) 内容粘贴部署即可（记得修改 `APP_PASSWORD` 并提前建好挂载目录）。
+使用 Portainer、Dockge、群晖 Container Manager、1Panel、Unraid 等面板时，直接复制 [compose.yaml](https://www.google.com/search?q=compose.yaml) 内容粘贴、改好 `APP_PASSWORD` 即可一键部署——容器启动时会自动修正数据目录属主并降权为非 root 运行，无需手动 `chown`。
 
 打开 `http://<NAS-IP>:3000`，输入密码。先到右上角「设置」配一个模型——没配模型时记录会先安全入库排队，输入框会提示「未配置 AI · 去设置」。
 
@@ -48,7 +48,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 > [!IMPORTANT]
-> 备份：先 `docker compose stop`，再复制 `./data/app.db`（或你挂载的数据目录中的 `app.db`，升级镜像不会动它）；容器运行时直接拷 `app.db` 会漏掉 `app.db-wal` 里尚未落库的写入。模型配置与 API Key 也存在这个文件里，备份请妥善保管。
+> 备份：先执行 `docker compose stop`，再导出数据库文件（命名卷部署可执行 `docker compose cp minday:/app/data/app.db ./app.db.bak`，宿主机目录挂载直接复制对应目录下的 `app.db`；升级镜像不会动数据）。容器运行时直接拷 `app.db` 会漏掉 `app.db-wal` 里尚未落库的写入。模型配置与 API Key 也存在这个文件里，备份请妥善保管。
 
 ## 配置 AI（二选一）
 
@@ -60,20 +60,22 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 ## 环境变量
 
-| 变量                                                      | 默认            | 说明                                                                                         |
-| --------------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------- |
-| `APP_PASSWORD`                                            | —               | **必填**。网页访问密码；留空只监听 `127.0.0.1`，`NODE_ENV=production` 下留空会拒绝启动       |
-| `TZ`                                                      | `Asia/Shanghai` | 简报、日期归档与相对日期推算用的时区                                                         |
-| `TRUST_PROXY`                                             | `1`             | 反向代理后面保持 1；直接暴露在公网时设 0                                                     |
-| `CORS_ORIGINS`                                            | —               | 需要浏览器跨域调 API 时填写，逗号分隔                                                        |
-| `HOST`                                                    | 生产 `0.0.0.0`  | 监听地址，本机开发默认 `127.0.0.1`                                                           |
-| `PORT`                                                    | `3000`          | 服务监听端口（Docker 部署建议直接改 `compose.yaml` 的 `ports:` 宿主机端口，容器内保持 3000） |
-| `DATA_DIR`                                                | `./data`        | 数据目录（Docker 部署固定为容器内 `/app/data`，通过 `volumes:` 映射宿主机路径）              |
-| `AI_PROVIDER` / `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` | —               | 首次启动的模型种子，之后以网页设置为准                                                       |
-| `AI_MODE`                                                 | `api`           | `external` 为外部 Agent 托管模式                                                             |
-| `COOKIE_SECRET` / `API_TOKEN`                             | 自动生成        | 会话签名密钥与外部接入 Token，持久化在 `app.db`                                              |
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `APP_PASSWORD` | — | **生产必填**（除非显式设置 `ALLOW_NO_AUTH=1`）。网页访问密码；本地开发留空只监听 `127.0.0.1` |
+| `ALLOW_NO_AUTH` | `0` | 设为 `1` 允许生产环境不设 `APP_PASSWORD` 免密启动，仅建议可信内网或已有外层反向代理鉴权时开启 |
+| `TZ` | `Asia/Shanghai` | 简报、日期归档与相对日期推算用的时区 |
+| `PUID` / `PGID` | `1000` | 容器内应用运行的用户/组 ID；启动时自动对齐 `/app/data` 权限并降权运行（群晖常为 `1026`/`100`，Unraid 为 `99`/`100`） |
+| `TRUST_PROXY` | `1` | 反向代理后面保持 1；直接暴露在公网时设 0 |
+| `CORS_ORIGINS` | — | 需要浏览器跨域调 API 时填写，逗号分隔 |
+| `HOST` | 生产 `0.0.0.0` | 监听地址，本机开发默认 `127.0.0.1` |
+| `PORT` | `3000` | 服务监听端口（Docker 部署建议直接改 `compose.yaml` 的 `ports:` 宿主机端口，容器内保持 3000） |
+| `DATA_DIR` | `./data` | 数据目录（Docker 部署固定为容器内 `/app/data`，通过 `volumes:` 挂载命名卷或宿主机路径） |
+| `AI_PROVIDER` / `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` | — | 首次启动的模型种子，之后以网页设置为准 |
+| `AI_MODE` | `api` | `external` 为外部 Agent 托管模式 |
+| `COOKIE_SECRET` / `API_TOKEN` | 自动生成 | 会话签名密钥与外部接入 Token，持久化在 `app.db` |
 
-需要启用可选变量时，直接在 `compose.yaml` 的 `environment:` 下添加即可；若 NAS 宿主机数据目录属主不是 `1000:1000`，取消注释 `compose.yaml` 中的 `user:` 行并改为对应 `UID:GID`（`ls -nd <目录>` 可查）。
+需要启用可选变量时，直接在 `compose.yaml` 的 `environment:` 下添加即可；也兼容在 `compose.yaml` 中直接指定 Docker 原生 `user: "<UID>:<GID>"`。
 
 ## 限制与取舍
 
