@@ -354,6 +354,9 @@ function Workbench() {
 export function App() {
   return (
     <ConfigProvider
+      input={{ autoComplete: 'off' }}
+      textArea={{ autoComplete: 'off' }}
+      select={{ autoComplete: 'off' }}
       theme={{
         algorithm: theme.darkAlgorithm,
         token: {

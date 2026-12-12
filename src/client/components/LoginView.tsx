@@ -42,27 +42,37 @@ export function LoginView({ onSuccess }: LoginViewProps) {
           </div>
           <div className="mt-1 text-xs text-zinc-400">输入容器访问密码以继续</div>
         </div>
-        <div className="space-y-3">
+        <form
+          noValidate
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
           <Input.Password
+            id="minday-login-password"
+            name="password"
+            autoComplete="current-password"
+            required
             autoFocus
             size="large"
             prefix={<LockOutlined className="text-zinc-500" />}
             placeholder="访问密码"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            onPressEnter={() => void submit()}
           />
           {error && <div className="text-xs text-rose-400">{error}</div>}
           <Button
             type="primary"
+            htmlType="submit"
             block
             size="large"
             loading={loading}
-            onClick={() => void submit()}
           >
             进入工作台
           </Button>
-        </div>
+        </form>
       </div>
     </div>
   );

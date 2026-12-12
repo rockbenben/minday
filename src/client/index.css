@@ -26,3 +26,7 @@ body {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+.secret-input-masked {
+  -webkit-text-security: disc;
+}

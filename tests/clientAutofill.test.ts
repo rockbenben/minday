@@ -1,0 +1,151 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ConfigProvider } from 'antd';
+import { describe, expect, it } from 'vitest';
+import { AiSettingsSection } from '../src/client/components/AiSettingsSection.js';
+import { LoginView } from '../src/client/components/LoginView.js';
+import { SecretInput } from '../src/client/components/SecretInput.js';
+import type { AiConfigStore } from '../src/shared/types.js';
+
+const CLIENT_DIR = path.resolve(process.cwd(), 'src/client');
+
+function collectTsxFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectTsxFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith('.tsx')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function makeSampleAiConfig(): AiConfigStore {
+  return {
+    activeProviderId: 'gemini-openai',
+    showCodingPlans: false,
+    endpoints: {
+      'gemini-openai': {
+        protocol: 'openai',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: '••••1234',
+        model: 'gemini-2.5-flash',
+      },
+    },
+  };
+}
+
+describe('client autofill protection', () => {
+  it('renders SecretInput as a masked text input with password-manager ignore attributes', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SecretInput, {
+        name: 'minday-test-secret',
+        value: 'sk-test',
+        onChange: () => undefined,
+      }),
+    );
+
+    expect(html).toContain('type="text"');
+    expect(html).not.toMatch(/type="password"/i);
+    expect(html).toMatch(/autocomplete="off"/i);
+    expect(html).toContain('data-lpignore="true"');
+    expect(html).toContain('data-1p-ignore="true"');
+    expect(html).toContain('data-bwignore="true"');
+    expect(html).toContain('data-protonpass-ignore="true"');
+    expect(html).toContain('data-form-type="other"');
+    expect(html).toContain('secret-input-masked');
+    expect(html).toContain('type="button"');
+    expect(html).toContain('aria-pressed="false"');
+  });
+
+  it('renders AiSettingsSection with zero type="password" and zero autocomplete="new-password" inputs', () => {
+    const cfg = makeSampleAiConfig();
+    const html = renderToStaticMarkup(
+      React.createElement(
+        ConfigProvider,
+        {
+          input: { autoComplete: 'off' },
+          textArea: { autoComplete: 'off' },
+          select: { autoComplete: 'off' },
+        },
+        React.createElement(AiSettingsSection, {
+          draft: cfg,
+          stored: cfg,
+          inDocker: false,
+          onChange: () => undefined,
+        }),
+      ),
+    );
+
+    expect(html).not.toMatch(/type="password"/i);
+    expect(html).not.toMatch(/autocomplete="new-password"/i);
+
+    const inputTags = html.match(/<input\b[^>]*>/gi) ?? [];
+    const nonRadioInputs = inputTags.filter((tag) => !/type="radio"/i.test(tag));
+    expect(nonRadioInputs.length).toBeGreaterThanOrEqual(4);
+    for (const tag of nonRadioInputs) {
+      expect(tag).toMatch(/autocomplete="off"/i);
+    }
+  });
+
+  it('keeps LoginView as a genuine form with type="password" and autocomplete="current-password"', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        ConfigProvider,
+        {
+          input: { autoComplete: 'off' },
+          textArea: { autoComplete: 'off' },
+          select: { autoComplete: 'off' },
+        },
+        React.createElement(LoginView, { onSuccess: () => undefined }),
+      ),
+    );
+
+    expect(html).toContain('<form');
+    expect(html).toContain('type="password"');
+    expect(html).toContain('name="password"');
+    expect(html).toMatch(/autocomplete="current-password"/i);
+  });
+
+  it('enforces source-level regression guards across client components and CSS', () => {
+    const tsxFiles = collectTsxFiles(CLIENT_DIR);
+    for (const file of tsxFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      const codeOnly = content
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '');
+      const isLogin = path.basename(file) === 'LoginView.tsx';
+      if (!isLogin) {
+        expect(codeOnly, `${file} must not use Input.Password`).not.toContain('Input.Password');
+        expect(codeOnly, `${file} must not use type="password"`).not.toContain('type="password"');
+      }
+    }
+
+    const appSource = fs.readFileSync(path.join(CLIENT_DIR, 'App.tsx'), 'utf8');
+    expect(appSource).toContain("select={{ autoComplete: 'off' }}");
+    expect(appSource).toContain("input={{ autoComplete: 'off' }}");
+
+    const cssSource = fs.readFileSync(path.join(CLIENT_DIR, 'index.css'), 'utf8');
+    expect(cssSource).toMatch(/\.secret-input-masked\s*\{[^}]*-webkit-text-security:\s*disc/s);
+
+    const guardedFiles = [
+      path.join(CLIENT_DIR, 'components/SettingsDrawer.tsx'),
+      path.join(CLIENT_DIR, 'components/AiSettingsSection.tsx'),
+      path.join(CLIENT_DIR, 'components/LogDrawer.tsx'),
+    ];
+    for (const file of guardedFiles) {
+      const source = fs.readFileSync(file, 'utf8');
+      const inputMatches = source.match(/<Input\b[\s\S]*?(?:\/>|>)/g) ?? [];
+      expect(inputMatches.length, `${file} should have <Input> usages`).toBeGreaterThan(0);
+      for (const snippet of inputMatches) {
+        expect(snippet, `Bare <Input> missing NO_AUTOFILL_INPUT_PROPS in ${file}:\n${snippet}`).toContain(
+          '...NO_AUTOFILL_INPUT_PROPS',
+        );
+      }
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AutoComplete,
@@ -41,6 +41,12 @@ import type {
   AiThinkingLevel,
 } from '../../shared/types.js';
 import { api } from '../api.js';
+import {
+  NO_AUTOFILL_DATA_ATTRS,
+  NO_AUTOFILL_INPUT_PROPS,
+  applyNoAutofillToElement,
+} from '../utils/noAutofill.js';
+import { SecretInput } from './SecretInput.js';
 
 interface AiSettingsSectionProps {
   draft: AiConfigStore;
@@ -74,6 +80,14 @@ export function AiSettingsSection({
 }: AiSettingsSectionProps) {
   const [testing, setTesting] = useState(false);
   const [showAllChips, setShowAllChips] = useState(false);
+  const providerSelectWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    applyNoAutofillToElement(
+      providerSelectWrapRef.current?.querySelector('input') ?? null,
+      'minday-ai-provider-search',
+    );
+  }, []);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -293,9 +307,12 @@ export function AiSettingsSection({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div ref={providerSelectWrapRef} className="flex items-center gap-2">
         <Select
+          id="minday-ai-provider-search"
           showSearch
+          autoComplete="off"
+          {...NO_AUTOFILL_DATA_ATTRS}
           placeholder={`搜索或选择全部服务商（共 ${allVisible.length} 家）`}
           className="flex-1 min-w-0"
           value={activePreset?.providerKey}
@@ -344,6 +361,9 @@ export function AiSettingsSection({
         <div className="sm:col-span-2">
           <div className="mb-1 text-xs text-zinc-400">接口地址（Base URL 或完整端点）</div>
           <Input
+            name="minday-ai-endpoint-url"
+            inputMode="url"
+            {...NO_AUTOFILL_INPUT_PROPS}
             placeholder="https://api.openai.com/v1"
             value={rec.baseUrl}
             onChange={(e) => handleBaseUrlChange(e.target.value)}
@@ -414,7 +434,9 @@ export function AiSettingsSection({
               ? '（该服务免密钥/可选）'
               : ''}
           </div>
-          <Input.Password
+          <SecretInput
+            key={draft.activeProviderId}
+            name="minday-ai-cfg"
             placeholder={
               resources?.keyOptional ? '本机服务可留空' : 'sk-...（未改动打码串将保留原密钥）'
             }
@@ -426,6 +448,7 @@ export function AiSettingsSection({
           <div className="mb-1 text-xs text-zinc-400">模型 ID</div>
           <AutoComplete
             className="w-full"
+            autoComplete="off"
             value={rec.model}
             options={modelOptions.map((m) => ({
               value: m.value,
@@ -444,8 +467,13 @@ export function AiSettingsSection({
               );
             }}
             onChange={handleModelChange}
-            placeholder="选择推荐模型或手填模型 ID"
-          />
+          >
+            <Input
+              name="minday-ai-model"
+              {...NO_AUTOFILL_INPUT_PROPS}
+              placeholder="选择推荐模型或手填模型 ID"
+            />
+          </AutoComplete>
         </div>
       </div>
 

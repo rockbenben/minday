@@ -18,7 +18,9 @@ import type {
   SettingsResponse,
 } from '../../shared/types.js';
 import { copyToClipboard } from '../utils/clipboard.js';
+import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
 import { AiSettingsSection } from './AiSettingsSection.js';
+import { SecretInput } from './SecretInput.js';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -221,7 +223,7 @@ export function SettingsDrawer({
       {!stored || !aiConfig ? (
         <div className="py-10 text-center text-xs text-zinc-500">加载设置中...</div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-6" data-form-type="other">
           <div className="space-y-2">
             <div className="text-sm font-medium text-zinc-200">AI 整理与回顾方式</div>
             <Radio.Group
@@ -268,6 +270,8 @@ export function SettingsDrawer({
               <div>
                 <div className="mb-1 text-xs text-zinc-400">晨间定调</div>
                 <Input
+                  name="minday-cron-morning"
+                  {...NO_AUTOFILL_INPUT_PROPS}
                   value={cronMorning}
                   onChange={(e) => setCronMorning(e.target.value)}
                   placeholder="0 9 * * *"
@@ -276,6 +280,8 @@ export function SettingsDrawer({
               <div>
                 <div className="mb-1 text-xs text-zinc-400">晚间捡漏</div>
                 <Input
+                  name="minday-cron-evening"
+                  {...NO_AUTOFILL_INPUT_PROPS}
                   value={cronEvening}
                   onChange={(e) => setCronEvening(e.target.value)}
                   placeholder="0 21 * * *"
@@ -284,6 +290,8 @@ export function SettingsDrawer({
               <div>
                 <div className="mb-1 text-xs text-zinc-400">僵尸打捞</div>
                 <Input
+                  name="minday-cron-salvage"
+                  {...NO_AUTOFILL_INPUT_PROPS}
                   value={cronSalvage}
                   onChange={(e) => setCronSalvage(e.target.value)}
                   placeholder="0 20 */3 * *"
@@ -314,6 +322,9 @@ export function SettingsDrawer({
                   <div>
                     <div className="mb-1 text-xs text-zinc-400">Agent 唤醒 Webhook URL</div>
                     <Input
+                      name="minday-agent-hook-url"
+                      inputMode="url"
+                      {...NO_AUTOFILL_INPUT_PROPS}
                       value={externalAgentConfig.webhookUrl}
                       onChange={(e) => {
                         setExternalAgentConfig({
@@ -329,7 +340,8 @@ export function SettingsDrawer({
                     <div className="mb-1 text-xs text-zinc-400">
                       Webhook Secret（HMAC-SHA256 签名 + Bearer）
                     </div>
-                    <Input.Password
+                    <SecretInput
+                      name="minday-agent-hook-sig"
                       value={externalAgentConfig.webhookSecret}
                       onChange={(e) => {
                         setExternalAgentConfig({
@@ -363,6 +375,9 @@ export function SettingsDrawer({
               <div>
                 <div className="mb-1 text-xs text-zinc-400">Bark 推送地址</div>
                 <Input
+                  name="minday-push-bark-url"
+                  inputMode="url"
+                  {...NO_AUTOFILL_INPUT_PROPS}
                   value={pushConfig.barkUrl}
                   onChange={(e) => setPushConfig({ ...pushConfig, barkUrl: e.target.value })}
                   placeholder="https://api.day.app/<key>/"
@@ -371,6 +386,9 @@ export function SettingsDrawer({
               <div>
                 <div className="mb-1 text-xs text-zinc-400">通用 Webhook URL</div>
                 <Input
+                  name="minday-push-hook-url"
+                  inputMode="url"
+                  {...NO_AUTOFILL_INPUT_PROPS}
                   value={pushConfig.webhookUrl}
                   onChange={(e) => setPushConfig({ ...pushConfig, webhookUrl: e.target.value })}
                   placeholder="https://example.com/hook"
@@ -378,7 +396,8 @@ export function SettingsDrawer({
               </div>
               <div>
                 <div className="mb-1 text-xs text-zinc-400">Telegram Bot Token</div>
-                <Input.Password
+                <SecretInput
+                  name="minday-push-tg-bot"
                   value={pushConfig.telegramBotToken}
                   onChange={(e) =>
                     setPushConfig({ ...pushConfig, telegramBotToken: e.target.value })
@@ -389,6 +408,8 @@ export function SettingsDrawer({
               <div>
                 <div className="mb-1 text-xs text-zinc-400">Telegram Chat ID</div>
                 <Input
+                  name="minday-push-tg-chat"
+                  {...NO_AUTOFILL_INPUT_PROPS}
                   value={pushConfig.telegramChatId}
                   onChange={(e) =>
                     setPushConfig({ ...pushConfig, telegramChatId: e.target.value })
@@ -454,6 +475,9 @@ export function SettingsDrawer({
                 对外访问地址（PUBLIC_URL，选填，默认使用当前浏览器地址）
               </div>
               <Input
+                name="minday-public-url"
+                inputMode="url"
+                {...NO_AUTOFILL_INPUT_PROPS}
                 value={externalAgentConfig.publicUrl}
                 onChange={(e) =>
                   setExternalAgentConfig({
@@ -487,7 +511,13 @@ export function SettingsDrawer({
               )}
             </div>
 
-            <Input readOnly value={stored.apiToken} className="font-mono text-xs" />
+            <Input
+              name="minday-bearer-readonly"
+              {...NO_AUTOFILL_INPUT_PROPS}
+              readOnly
+              value={stored.apiToken}
+              className="font-mono text-xs"
+            />
             <div className="text-[11px] text-zinc-500">
               MCP：POST /api/mcp · 作业队列：GET /api/agent/jobs · 协议：GET /api/agent/guide · Skill：GET /api/agent/skill · 实时流：GET /api/events
             </div>

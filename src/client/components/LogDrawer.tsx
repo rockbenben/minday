@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Drawer, Empty, Input, Tabs, Tag, message } from 'antd';
 import { InboxOutlined, RollbackOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
+import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
 import type {
   LogProcessStatus,
   LogSource,
@@ -100,18 +101,24 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
 
   const logsPanel = (
     <div className="space-y-4">
-      <Input
-        allowClear
-        prefix={<SearchOutlined className="text-zinc-500" />}
-        placeholder="搜索原始内容或 AI 摘要..."
-        value={query}
-        onChange={(e) => {
-          const v = e.target.value;
-          setQuery(v);
-          if (v === '') void load('', false);
-        }}
-        onPressEnter={() => void load(query, false)}
-      />
+      <search>
+        <Input
+          name="minday-log-search"
+          role="searchbox"
+          enterKeyHint="search"
+          {...NO_AUTOFILL_INPUT_PROPS}
+          allowClear
+          prefix={<SearchOutlined className="text-zinc-500" />}
+          placeholder="搜索原始内容或 AI 摘要..."
+          value={query}
+          onChange={(e) => {
+            const v = e.target.value;
+            setQuery(v);
+            if (v === '') void load('', false);
+          }}
+          onPressEnter={() => void load(query, false)}
+        />
+      </search>
 
       {loading && logs.length === 0 ? (
         <div className="py-8 text-center text-xs text-zinc-500">加载中...</div>

@@ -11,6 +11,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import type { SyncState } from '../../shared/types.js';
+import { NO_AUTOFILL_DATA_ATTRS } from '../utils/noAutofill.js';
 import { BrandMark } from './BrandMark.js';
 
 const GITHUB_REPO_URL = 'https://github.com/rockbenben/minday';
@@ -210,6 +211,9 @@ export function CaptureBox({
 
       <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-3 focus-within:border-zinc-600 transition-colors">
         <Input.TextArea
+          name="minday-capture"
+          autoComplete="off"
+          {...NO_AUTOFILL_DATA_ATTRS}
           autoFocus
           variant="borderless"
           autoSize={{ minRows: 2, maxRows: 6 }}
