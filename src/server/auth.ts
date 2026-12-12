@@ -14,8 +14,14 @@ export function isAuthRequired(env: NodeJS.ProcessEnv = process.env): boolean {
 
 export function assertProductionPassword(env: NodeJS.ProcessEnv = process.env): void {
   if (env.NODE_ENV === 'production' && !env.APP_PASSWORD?.trim()) {
+    if (env.ALLOW_NO_AUTH?.trim() === '1') {
+      console.warn(
+        '[startup] 警告：已启用 ALLOW_NO_AUTH=1，当前以无密码模式启动，请仅在可信内网或外层反向代理鉴权后使用。',
+      );
+      return;
+    }
     throw new Error(
-      '生产环境（NODE_ENV=production）必须设置 APP_PASSWORD 环境变量，拒绝无鉴权启动。',
+      '生产环境（NODE_ENV=production）必须设置 APP_PASSWORD 环境变量；若仅在可信内网免密使用，请显式设置 ALLOW_NO_AUTH=1。',
     );
   }
 }
