@@ -4,6 +4,7 @@ import type {
   DashboardResponse,
   ExternalAgentConfig,
   MemoryItem,
+  PushConfig,
   RawLogItem,
   ReviewItem,
   ReviewType,
@@ -151,6 +152,39 @@ export const api = {
         body: JSON.stringify(externalAgentConfig),
       },
     ),
+  testPush: (pushConfig: Partial<PushConfig>) =>
+    request<{ ok: boolean; channels?: string[]; error?: string }>('/api/settings/push/test', {
+      method: 'POST',
+      body: JSON.stringify(pushConfig),
+    }),
+  exportBackup: async (
+    format: 'markdown' | 'json',
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch(`/api/export?format=${format}`, {
+      credentials: 'same-origin',
+    });
+    if (res.status === 401) {
+      unauthorizedHandler?.();
+    }
+    if (!res.ok) {
+      let msg = `导出失败 (${res.status})`;
+      try {
+        const data = (await res.json()) as { error?: unknown };
+        if (typeof data.error === 'string' && data.error) {
+          msg = data.error;
+        }
+      } catch {
+        // Keep HTTP status message
+      }
+      throw new ApiError(res.status, msg);
+    }
+    const disposition = res.headers.get('content-disposition') ?? '';
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    const filename =
+      match?.[1] ?? `minday-backup.${format === 'json' ? 'json' : 'md'}`;
+    const blob = await res.blob();
+    return { blob, filename };
+  },
   rotateToken: () =>
     request<{ apiToken: string }>('/api/settings/token/rotate', { method: 'POST' }),
 };

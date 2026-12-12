@@ -28,11 +28,27 @@ function Workbench() {
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [capturePrefill, setCapturePrefill] = useState<{ text: string; seq: number } | null>(
+    null,
+  );
   const [undoItem, setUndoItem] = useState<{ taskId: string; title: string; label: string } | null>(
     null,
   );
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prefillSeqRef = useRef(0);
   const [msgApi, contextHolder] = message.useMessage();
+
+  const prefillCapture = useCallback((text: string) => {
+    prefillSeqRef.current += 1;
+    setCapturePrefill({ text, seq: prefillSeqRef.current });
+  }, []);
+
+  const handleFollowUpTask = useCallback(
+    (task: TaskItem) => {
+      prefillCapture(`关于「${task.title}」：`);
+    },
+    [prefillCapture],
+  );
 
   const fetchDashboard = useCallback(async () => {
     try {
@@ -260,6 +276,7 @@ function Workbench() {
       <main className="mx-auto max-w-3xl px-4 py-6 sm:py-8 space-y-6 pb-20">
         <CaptureBox
           syncState={syncState}
+          prefill={capturePrefill}
           onSubmitLog={handleSubmitLog}
           onSyncNow={handleSyncNow}
           onOpenReviews={() => setReviewsOpen(true)}
@@ -282,11 +299,13 @@ function Workbench() {
               dailyBriefAt={dashboard.daily_brief_at}
               tasks={dashboard.focus_tasks}
               onAction={handleTaskAction}
+              onFollowUp={handleFollowUpTask}
             />
 
             <ZombieSection
               tasks={dashboard.zombie_tasks}
               onAction={handleTaskAction}
+              onFollowUp={handleFollowUpTask}
             />
 
             <TaskList
@@ -295,7 +314,11 @@ function Workbench() {
               snoozedTasks={dashboard.snoozed_tasks}
               archivedTasks={dashboard.archived_tasks}
               hasAnyTasks={hasAnyTasks}
+              syncState={syncState}
               onAction={handleTaskAction}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onPrefillCapture={prefillCapture}
+              onFollowUp={handleFollowUpTask}
             />
           </>
         )}

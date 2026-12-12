@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Button, Tag } from 'antd';
+import { Button, Tag, Tooltip } from 'antd';
 import {
   CheckOutlined,
   ClockCircleOutlined,
   CloseOutlined,
+  MessageOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import type { TaskAction, TaskItem } from '../../shared/types.js';
@@ -14,6 +15,7 @@ interface FocusSectionProps {
   dailyBriefAt: string | null;
   tasks: TaskItem[];
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
+  onFollowUp?: (task: TaskItem) => void;
 }
 
 function dueBadge(dueDate: string | null, today: string) {
@@ -36,6 +38,7 @@ export function FocusSection({
   dailyBriefAt,
   tasks,
   onAction,
+  onFollowUp,
 }: FocusSectionProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -127,6 +130,19 @@ export function FocusSection({
                     >
                       推迟3天
                     </Button>
+                    {onFollowUp && (
+                      <Tooltip title="在顶部输入框补充进度、改期或拆解">
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<MessageOutlined />}
+                          onClick={() => onFollowUp(task)}
+                          className="text-zinc-400 hover:text-zinc-100"
+                        >
+                          补充
+                        </Button>
+                      </Tooltip>
+                    )}
                     <Button
                       size="small"
                       type="text"

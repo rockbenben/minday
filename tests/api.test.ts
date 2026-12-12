@@ -903,4 +903,174 @@ describe('REST API integration', () => {
 
     db.close();
   });
+
+  it('supports POST /api/settings/push/test with masked secrets and validation', async () => {
+    const pushRequests: Array<{ url: string; body: string }> = [];
+    let forceFail = false;
+    const mockFetch: typeof fetch = async (input, init) => {
+      pushRequests.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        body: typeof init?.body === 'string' ? init.body : '',
+      });
+      if (forceFail) {
+        return new Response('bad gateway', { status: 502 });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const { db, app } = createTestContext({ fetchFn: mockFetch });
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    // Empty push config returns 400
+    const emptyTestRes = await app.request('http://127.0.0.1:3000/api/settings/push/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({}),
+    });
+    expect(emptyTestRes.status).toBe(400);
+
+    // Partial Telegram config returns 400
+    const halfTgRes = await app.request('http://127.0.0.1:3000/api/settings/push/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ telegramBotToken: '123:abc', telegramChatId: '' }),
+    });
+    expect(halfTgRes.status).toBe(400);
+
+    // Save real Telegram token, then test using masked token + unsaved Bark URL
+    const saveRes = await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        pushConfig: {
+          telegramBotToken: '999:secret-tg-token',
+          telegramChatId: '424242',
+        },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    const okTestRes = await app.request('http://127.0.0.1:3000/api/settings/push/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        barkUrl: 'https://api.day.app/test-key/',
+        webhookUrl: '',
+        telegramBotToken: '••••oken',
+        telegramChatId: '424242',
+      }),
+    });
+    expect(okTestRes.status).toBe(200);
+    const okBody = (await okTestRes.json()) as { ok: boolean; channels: string[] };
+    expect(okBody.ok).toBe(true);
+    expect(okBody.channels).toEqual(['Bark', 'Telegram']);
+    expect(pushRequests.some((r) => r.url === 'https://api.day.app/test-key')).toBe(true);
+    expect(
+      pushRequests.some((r) => r.url.includes('999%3Asecret-tg-token/sendMessage')),
+    ).toBe(true);
+
+    // Upstream failure returns 400
+    forceFail = true;
+    const failTestRes = await app.request('http://127.0.0.1:3000/api/settings/push/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ barkUrl: 'https://api.day.app/test-key/' }),
+    });
+    expect(failTestRes.status).toBe(400);
+
+    db.close();
+  });
+
+  it('supports GET /api/export in JSON and Markdown while excluding secrets', async () => {
+    const { db, app } = createTestContext();
+
+    // Unauthenticated request is rejected
+    const unauthRes = await app.request('http://127.0.0.1:3000/api/export?format=json');
+    expect(unauthRes.status).toBe(401);
+
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    // Seed secret settings + user content
+    await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        aiConfig: {
+          activeProviderId: 'custom:https://api.example.com/v1',
+          showCodingPlans: false,
+          endpoints: {
+            'custom:https://api.example.com/v1': {
+              protocol: 'openai',
+              baseUrl: 'https://api.example.com/v1',
+              apiKey: 'sk-super-secret-export-check',
+              model: 'gpt-4o-mini',
+            },
+          },
+        },
+      }),
+    });
+
+    await app.request('http://127.0.0.1:3000/api/logs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ content: '记得备份 NAS 数据' }),
+    });
+    db.prepare(
+      `INSERT INTO tasks (id, title, context, status, due_date, snooze_until, mention_count, is_focus, zombie_reason, source_log_id, created_at, updated_at)
+       VALUES ('t_501', '备份 NAS 数据', '每周日检查一次', 'active', '2026-12-20', NULL, 1, 1, NULL, 1, '2026-12-13T07:00:00+08:00', '2026-12-13T07:00:00+08:00')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO memory_notes (content, source_log_id, active, created_at)
+       VALUES ('家里 NAS 放在客厅机柜', 1, 1, '2026-12-13T07:00:00+08:00')`,
+    ).run();
+
+    const jsonRes = await app.request('http://127.0.0.1:3000/api/export?format=json', {
+      headers: { cookie },
+    });
+    expect(jsonRes.status).toBe(200);
+    expect(jsonRes.headers.get('content-disposition')).toContain('attachment;');
+    expect(jsonRes.headers.get('content-disposition')).toContain('.json');
+    const jsonText = await jsonRes.text();
+    expect(jsonText).not.toContain('sk-super-secret-export-check');
+    expect(jsonText).not.toContain('cookie_secret');
+    const exported = JSON.parse(jsonText) as {
+      tasks: Array<{ title: string }>;
+      memories: Array<{ content: string }>;
+      raw_logs: Array<{ content: string }>;
+    };
+    expect(exported.tasks.some((t) => t.title === '备份 NAS 数据')).toBe(true);
+    expect(exported.memories.some((m) => m.content.includes('客厅机柜'))).toBe(true);
+    expect(exported.raw_logs.some((l) => l.content === '记得备份 NAS 数据')).toBe(true);
+
+    const mdRes = await app.request('http://127.0.0.1:3000/api/export?format=markdown', {
+      headers: { cookie },
+    });
+    expect(mdRes.status).toBe(200);
+    expect(mdRes.headers.get('content-disposition')).toContain('.md');
+    const mdText = await mdRes.text();
+    expect(mdText).toContain('# minday 数据备份');
+    expect(mdText).toContain('备份 NAS 数据');
+    expect(mdText).toContain('家里 NAS 放在客厅机柜');
+    expect(mdText).not.toContain('sk-super-secret-export-check');
+
+    const badFormatRes = await app.request('http://127.0.0.1:3000/api/export?format=xml', {
+      headers: { cookie },
+    });
+    expect(badFormatRes.status).toBe(400);
+
+    db.close();
+  });
 });

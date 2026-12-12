@@ -5,6 +5,7 @@ import type {
   AiConfigStore,
   AiEndpoint,
   ExternalAgentConfig,
+  PushConfig,
   SettingsResponse,
   SettingsUpdatePayload,
 } from '../../shared/types.js';
@@ -15,6 +16,7 @@ import { validateCronExpr } from '../cron.js';
 import { getSetting, inTransaction, setSetting } from '../db.js';
 import type { EventHub } from '../events.js';
 import { detectLanUrls, resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
+import { dispatchOptionalPush } from '../push.js';
 import { getTimeContext } from '../time.js';
 import { testAiConnection } from '../ai/protocols.js';
 import type { AiJobQueue } from '../ai/queue.js';
@@ -235,6 +237,57 @@ export function createSettingsRoutes(
       return c.json({ ok: false, error: res.error, status: res.status, latencyMs: res.latencyMs }, 400);
     }
     return c.json({ ok: true, status: res.status, latencyMs: res.latencyMs });
+  });
+
+  app.post('/push/test', async (c) => {
+    let body: Partial<PushConfig> = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text) as Partial<PushConfig>;
+      }
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400);
+    }
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+    }
+
+    const merged = mergePushConfig(body, readPushConfig(db));
+    const hasTgToken = Boolean(merged.telegramBotToken.trim());
+    const hasTgChat = Boolean(merged.telegramChatId.trim());
+    if (hasTgToken !== hasTgChat) {
+      return c.json(
+        { ok: false, error: 'Telegram 推送需同时填写 Bot Token 和 Chat ID' },
+        400,
+      );
+    }
+
+    const channels = [
+      merged.barkUrl.trim() ? 'Bark' : '',
+      merged.webhookUrl.trim() ? 'Webhook' : '',
+      hasTgToken && hasTgChat ? 'Telegram' : '',
+    ].filter(Boolean);
+
+    if (channels.length === 0) {
+      return c.json(
+        { ok: false, error: '请先填写至少一种推送渠道（Bark / Webhook / Telegram）' },
+        400,
+      );
+    }
+
+    const res = await dispatchOptionalPush(
+      merged,
+      'summary',
+      '这是一条来自 minday 的测试推送，说明你的消息推送渠道已接通。',
+      opts.fetchFn,
+    );
+
+    if (res.errors.length > 0) {
+      return c.json({ ok: false, error: res.errors.join('；'), errors: res.errors }, 400);
+    }
+    return c.json({ ok: true, channels });
   });
 
   app.post('/token/rotate', (c) => {

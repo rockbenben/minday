@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import {
   BellOutlined,
@@ -18,6 +18,7 @@ const GITHUB_REPO_URL = 'https://github.com/rockbenben/minday';
 
 interface CaptureBoxProps {
   syncState: SyncState;
+  prefill?: { text: string; seq: number } | null;
   /** 成功保存返回 true；失败由上层提示，输入框保留原文供重试。 */
   onSubmitLog: (content: string) => Promise<boolean>;
   onSyncNow: () => Promise<void>;
@@ -28,6 +29,7 @@ interface CaptureBoxProps {
 
 export function CaptureBox({
   syncState,
+  prefill,
   onSubmitLog,
   onSyncNow,
   onOpenReviews,
@@ -38,6 +40,22 @@ export function CaptureBox({
   const [submitting, setSubmitting] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!prefill) return;
+    setText(prefill.text);
+    boxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const frameId = requestAnimationFrame(() => {
+      const textarea = boxRef.current?.querySelector('textarea');
+      if (textarea) {
+        textarea.focus({ preventScroll: true });
+        const len = textarea.value.length;
+        textarea.setSelectionRange(len, len);
+      }
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [prefill?.seq]);
 
   const handleSend = async () => {
     const content = text.trim();
@@ -110,7 +128,11 @@ export function CaptureBox({
           className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
         >
           <WarningOutlined />
-          <span>未配置 AI · 去设置</span>
+          <span>
+            {syncState.pending_count > 0
+              ? `未配置 AI · ${syncState.pending_count} 条待整理`
+              : '未配置 AI · 去设置'}
+          </span>
         </button>
       );
     }
@@ -209,7 +231,10 @@ export function CaptureBox({
         </div>
       </div>
 
-      <div className="rounded-2xl border border-zinc-800 bg-[#141417] p-3 focus-within:border-zinc-600 transition-colors">
+      <div
+        ref={boxRef}
+        className="rounded-2xl border border-zinc-800 bg-[#141417] p-3 focus-within:border-zinc-600 transition-colors"
+      >
         <Input.TextArea
           name="minday-capture"
           autoComplete="off"

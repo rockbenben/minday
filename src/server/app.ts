@@ -18,6 +18,7 @@ import { resolvePublicBaseUrl, resolveRequestOrigin } from './network.js';
 import { createAgentRoutes } from './routes/agent.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
+import { createExportRoutes } from './routes/export.js';
 import { createLogRoutes } from './routes/logs.js';
 import { createMcpRoutes } from './routes/mcp.js';
 import { createMemoryRoutes } from './routes/memories.js';
@@ -327,6 +328,9 @@ export function createApp(deps: AppDependencies): Hono {
   app.use('/api/memories', requireWebAuth);
   app.use('/api/memories/*', requireWebAuth);
   app.route('/api/memories', createMemoryRoutes(deps.db, events));
+
+  app.use('/api/export', requireWebAuth);
+  app.route('/api/export', createExportRoutes(deps.db, tz));
 
   app.use('/api/settings/*', requireWebAuth);
   app.use('/api/settings', requireWebAuth);

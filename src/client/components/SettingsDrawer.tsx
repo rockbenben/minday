@@ -7,12 +7,14 @@ import {
   Drawer,
   Input,
   Modal,
+  Popconfirm,
   Radio,
   Tag,
   message,
 } from 'antd';
 import {
   ApiOutlined,
+  BellOutlined,
   CopyOutlined,
   DownloadOutlined,
   LogoutOutlined,
@@ -66,10 +68,16 @@ export function SettingsDrawer({
   });
   const [pushActiveKeys, setPushActiveKeys] = useState<string[]>([]);
   const [manualCopy, setManualCopy] = useState<{ label: string; text: string } | null>(null);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookTestResult, setWebhookTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [testingPush, setTestingPush] = useState(false);
+  const [pushTestResult, setPushTestResult] = useState<{
     ok: boolean;
     message: string;
   } | null>(null);
@@ -94,6 +102,8 @@ export function SettingsDrawer({
       );
       setPushActiveKeys(hasAnyPush ? ['push'] : []);
       setWebhookTestResult(null);
+      setPushTestResult(null);
+      setCloseConfirmOpen(false);
     } catch (err) {
       msgApi.error((err as Error).message);
     }
@@ -105,8 +115,8 @@ export function SettingsDrawer({
     }
   }, [open]);
 
-  const handleSave = async () => {
-    if (!aiConfig) return;
+  const handleSave = async (): Promise<boolean> => {
+    if (!aiConfig) return false;
     setSaving(true);
     try {
       const updated = await api.updateSettings({
@@ -128,8 +138,10 @@ export function SettingsDrawer({
       setExternalAgentConfig(updated.externalAgentConfig);
       msgApi.success('设置已保存并热生效');
       onSaved();
+      return true;
     } catch (err) {
       msgApi.error((err as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -165,6 +177,45 @@ export function SettingsDrawer({
     } finally {
       setTestingWebhook(false);
     }
+  };
+
+  const handleTestPush = async () => {
+    setTestingPush(true);
+    setPushTestResult(null);
+    try {
+      const res = await api.testPush(pushConfig);
+      setPushTestResult({
+        ok: true,
+        message: `测试推送已发送（${res.channels?.join('、') ?? '已配置渠道'}）`,
+      });
+    } catch (err) {
+      setPushTestResult({
+        ok: false,
+        message: (err as Error).message,
+      });
+    } finally {
+      setTestingPush(false);
+    }
+  };
+
+  const isDirty = Boolean(
+    stored &&
+      aiConfig &&
+      (aiMode !== stored.aiMode ||
+        cronMorning !== stored.cronMorning ||
+        cronEvening !== stored.cronEvening ||
+        cronSalvage !== stored.cronSalvage ||
+        JSON.stringify(aiConfig) !== JSON.stringify(stored.aiConfig) ||
+        JSON.stringify(pushConfig) !== JSON.stringify(stored.pushConfig) ||
+        JSON.stringify(externalAgentConfig) !== JSON.stringify(stored.externalAgentConfig)),
+  );
+
+  const handleRequestClose = () => {
+    if (isDirty && !saving) {
+      setCloseConfirmOpen(true);
+      return;
+    }
+    onClose();
   };
 
   const copyText = async (
@@ -228,11 +279,16 @@ export function SettingsDrawer({
     <Drawer
       title="系统设置"
       open={open}
-      onClose={onClose}
+      onClose={handleRequestClose}
       size="large"
       styles={{ body: { padding: '16px 20px' } }}
       extra={
         <div className="flex items-center gap-2">
+          {isDirty && (
+            <Tag color="warning" className="!m-0 text-[11px]">
+              未保存
+            </Tag>
+          )}
           {stored?.authRequired && (
             <Button
               size="small"
@@ -396,8 +452,19 @@ export function SettingsDrawer({
                 ),
                 children: (
                   <div className="space-y-3 pt-1">
-                    <div className="text-xs text-zinc-500">
-                      页面顶部已有简报卡；如需同步推送到手机或即时通讯软件，可按需填写以下渠道。
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs text-zinc-500">
+                        页面顶部已有简报卡；如需同步推送到手机或即时通讯软件，可按需填写以下渠道。
+                      </div>
+                      <Button
+                        size="small"
+                        icon={<BellOutlined />}
+                        loading={testingPush}
+                        disabled={configuredPushLabels.length === 0}
+                        onClick={() => void handleTestPush()}
+                      >
+                        测试推送
+                      </Button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
@@ -407,9 +474,10 @@ export function SettingsDrawer({
                           inputMode="url"
                           {...NO_AUTOFILL_INPUT_PROPS}
                           value={pushConfig.barkUrl}
-                          onChange={(e) =>
-                            setPushConfig({ ...pushConfig, barkUrl: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setPushConfig({ ...pushConfig, barkUrl: e.target.value });
+                            setPushTestResult(null);
+                          }}
                           placeholder="https://api.day.app/<key>/"
                         />
                       </div>
@@ -420,9 +488,10 @@ export function SettingsDrawer({
                           inputMode="url"
                           {...NO_AUTOFILL_INPUT_PROPS}
                           value={pushConfig.webhookUrl}
-                          onChange={(e) =>
-                            setPushConfig({ ...pushConfig, webhookUrl: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setPushConfig({ ...pushConfig, webhookUrl: e.target.value });
+                            setPushTestResult(null);
+                          }}
                           placeholder="https://example.com/hook"
                         />
                       </div>
@@ -431,9 +500,10 @@ export function SettingsDrawer({
                         <SecretInput
                           name="minday-push-tg-bot"
                           value={pushConfig.telegramBotToken}
-                          onChange={(e) =>
-                            setPushConfig({ ...pushConfig, telegramBotToken: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setPushConfig({ ...pushConfig, telegramBotToken: e.target.value });
+                            setPushTestResult(null);
+                          }}
                           placeholder="可选"
                         />
                       </div>
@@ -443,13 +513,21 @@ export function SettingsDrawer({
                           name="minday-push-tg-chat"
                           {...NO_AUTOFILL_INPUT_PROPS}
                           value={pushConfig.telegramChatId}
-                          onChange={(e) =>
-                            setPushConfig({ ...pushConfig, telegramChatId: e.target.value })
-                          }
+                          onChange={(e) => {
+                            setPushConfig({ ...pushConfig, telegramChatId: e.target.value });
+                            setPushTestResult(null);
+                          }}
                           placeholder="可选"
                         />
                       </div>
                     </div>
+                    {pushTestResult && (
+                      <Alert
+                        type={pushTestResult.ok ? 'success' : 'error'}
+                        showIcon
+                        title={pushTestResult.message}
+                      />
+                    )}
                   </div>
                 ),
               },
@@ -503,15 +581,23 @@ export function SettingsDrawer({
                 >
                   复制 Token
                 </Button>
-                <Button
-                  size="small"
-                  danger
-                  icon={<ReloadOutlined />}
-                  loading={rotating}
-                  onClick={() => void handleRotate()}
+                <Popconfirm
+                  title="确认重置 Token？"
+                  description="重置后旧 Token 会立即失效，已接入的外部助手与快捷指令需同步更新。"
+                  okText="确认重置"
+                  cancelText="取消"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => void handleRotate()}
                 >
-                  重置
-                </Button>
+                  <Button
+                    size="small"
+                    danger
+                    icon={<ReloadOutlined />}
+                    loading={rotating}
+                  >
+                    重置
+                  </Button>
+                </Popconfirm>
               </div>
             </div>
 
@@ -580,6 +666,42 @@ export function SettingsDrawer({
                           className="font-mono text-xs"
                         />
                       </div>
+                      <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-zinc-300">
+                            手机快捷指令配置（随手记）
+                          </span>
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={<CopyOutlined />}
+                            className="!px-1 !text-xs"
+                            onClick={(e) =>
+                              void copyText(
+                                `${effectiveBaseUrl}/api/logs`,
+                                '录入接口地址',
+                                e.currentTarget,
+                              )
+                            }
+                          >
+                            复制地址
+                          </Button>
+                        </div>
+                        <div className="grid grid-cols-[64px_1fr] gap-x-2 gap-y-1 text-[11px]">
+                          <span className="text-zinc-500">请求地址</span>
+                          <code className="text-zinc-300 break-all">{effectiveBaseUrl}/api/logs</code>
+                          <span className="text-zinc-500">请求方法</span>
+                          <code className="text-zinc-300">POST</code>
+                          <span className="text-zinc-500">请求头</span>
+                          <code className="text-zinc-300 break-all">
+                            Authorization: Bearer &lt;上方 Token&gt;
+                          </code>
+                          <span className="text-zinc-500">请求体</span>
+                          <code className="text-zinc-300">
+                            {`{"content": "快捷指令输入的文本"}`}
+                          </code>
+                        </div>
+                      </div>
                       <div className="text-[11px] text-zinc-500">
                         MCP：POST /api/mcp · 作业队列：GET /api/agent/jobs · 协议：GET /api/agent/guide · Skill：GET /api/agent/skill · 实时流：GET /api/events
                       </div>
@@ -608,6 +730,46 @@ export function SettingsDrawer({
           </div>
         </div>
       )}
+
+      <Modal
+        title="有未保存的设置"
+        open={closeConfirmOpen}
+        onCancel={() => setCloseConfirmOpen(false)}
+        footer={[
+          <Button key="keep" onClick={() => setCloseConfirmOpen(false)}>
+            继续编辑
+          </Button>,
+          <Button
+            key="discard"
+            danger
+            onClick={() => {
+              setCloseConfirmOpen(false);
+              onClose();
+            }}
+          >
+            放弃更改
+          </Button>,
+          <Button
+            key="save"
+            type="primary"
+            loading={saving}
+            onClick={() => {
+              void handleSave().then((ok) => {
+                if (ok) {
+                  setCloseConfirmOpen(false);
+                  onClose();
+                }
+              });
+            }}
+          >
+            保存并关闭
+          </Button>,
+        ]}
+      >
+        <div className="text-xs text-zinc-400">
+          你修改的设置尚未保存，关闭后这些改动将会丢失。
+        </div>
+      </Modal>
 
       <Modal
         title={`手动复制${manualCopy?.label ?? ''}`}

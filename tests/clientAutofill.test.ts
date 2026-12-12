@@ -5,10 +5,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ConfigProvider } from 'antd';
 import { describe, expect, it } from 'vitest';
 import { AiSettingsSection } from '../src/client/components/AiSettingsSection.js';
+import { FocusSection } from '../src/client/components/FocusSection.js';
 import { LoginView } from '../src/client/components/LoginView.js';
 import { ScheduleSettingsSection } from '../src/client/components/ScheduleSettingsSection.js';
 import { SecretInput } from '../src/client/components/SecretInput.js';
-import type { AiConfigStore } from '../src/shared/types.js';
+import { TaskList } from '../src/client/components/TaskList.js';
+import { ZombieSection } from '../src/client/components/ZombieSection.js';
+import type { AiConfigStore, SyncState, TaskItem } from '../src/shared/types.js';
 
 const CLIENT_DIR = path.resolve(process.cwd(), 'src/client');
 
@@ -138,6 +141,94 @@ describe('client autofill protection', () => {
     expect(html).toContain('每天 21:00');
     expect(html).toContain('每 3 天 20:00');
     expect(html).not.toContain('minday-cron-morning');
+  });
+
+  it('renders onboarding guidance and task follow-up controls for ordinary users', () => {
+    const baseSync: SyncState = {
+      pending_count: 2,
+      failed_count: 0,
+      last_error: null,
+      is_processing: false,
+      ai_configured: false,
+      ai_mode: 'api',
+      pending_jobs_count: 0,
+      last_agent_seen_at: null,
+      last_agent_name: null,
+    };
+
+    const unconfiguredHtml = renderToStaticMarkup(
+      React.createElement(TaskList, {
+        today: '2026-12-13',
+        activeTasks: [],
+        snoozedTasks: [],
+        archivedTasks: [],
+        hasAnyTasks: false,
+        syncState: baseSync,
+        onAction: async () => undefined,
+        onOpenSettings: () => undefined,
+        onPrefillCapture: () => undefined,
+      }),
+    );
+    expect(unconfiguredHtml).toContain('先配好 AI，即可自动整理你的随手记');
+    expect(unconfiguredHtml).toContain('你记下的 2 条内容已安全保存');
+    expect(unconfiguredHtml).toContain('打开设置');
+
+    const readyHtml = renderToStaticMarkup(
+      React.createElement(TaskList, {
+        today: '2026-12-13',
+        activeTasks: [],
+        snoozedTasks: [],
+        archivedTasks: [],
+        hasAnyTasks: false,
+        syncState: { ...baseSync, ai_configured: true, pending_count: 0 },
+        onAction: async () => undefined,
+        onPrefillCapture: () => undefined,
+      }),
+    );
+    expect(readyHtml).toContain('明天下午三点给客户发报价单');
+
+    const sampleTask: TaskItem = {
+      id: 't_101',
+      title: '给客户发合同',
+      context: '',
+      status: 'active',
+      due_date: '2026-12-14',
+      snooze_until: null,
+      mention_count: 1,
+      is_focus: 1,
+      zombie_reason: '已经放了十天没动',
+      source_log_id: 1,
+      source_log_content: null,
+      created_at: '2026-12-01T09:00:00+08:00',
+      updated_at: '2026-12-01T09:00:00+08:00',
+    };
+
+    const focusHtml = renderToStaticMarkup(
+      React.createElement(FocusSection, {
+        today: '2026-12-13',
+        dailyBrief: '',
+        dailyBriefAt: null,
+        tasks: [sampleTask],
+        onAction: async () => undefined,
+        onFollowUp: () => undefined,
+      }),
+    );
+    expect(focusHtml).toContain('补充');
+
+    const zombieHtml = renderToStaticMarkup(
+      React.createElement(ZombieSection, {
+        tasks: [sampleTask],
+        onAction: async () => undefined,
+        onFollowUp: () => undefined,
+      }),
+    );
+    expect(zombieHtml).toContain('拆解');
+
+    const reviewBannerSource = fs.readFileSync(
+      path.join(CLIENT_DIR, 'components/ReviewBanner.tsx'),
+      'utf8',
+    );
+    expect(reviewBannerSource).toContain("'summary'");
   });
 
   it('enforces source-level regression guards across client components and CSS', () => {

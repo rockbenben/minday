@@ -1,18 +1,20 @@
 import { useState } from 'react';
-import { Button, Tag } from 'antd';
+import { Button, Tag, Tooltip } from 'antd';
 import {
   CheckOutlined,
   ClockCircleOutlined,
   CloseOutlined,
+  MessageOutlined,
 } from '@ant-design/icons';
 import type { TaskAction, TaskItem } from '../../shared/types.js';
 
 interface ZombieSectionProps {
   tasks: TaskItem[];
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
+  onFollowUp?: (task: TaskItem) => void;
 }
 
-export function ZombieSection({ tasks, onAction }: ZombieSectionProps) {
+export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   if (tasks.length === 0) return null;
@@ -78,6 +80,19 @@ export function ZombieSection({ tasks, onAction }: ZombieSectionProps) {
                 >
                   推迟一周
                 </Button>
+                {onFollowUp && (
+                  <Tooltip title="带标题填入顶部输入框，直接告诉 AI 如何拆解或补充">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<MessageOutlined />}
+                      onClick={() => onFollowUp(task)}
+                      className="text-amber-300/80 hover:text-amber-200"
+                    >
+                      拆解
+                    </Button>
+                  </Tooltip>
+                )}
                 <Button
                   size="small"
                   type="text"

@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Drawer, Empty, Input, Tabs, Tag, message } from 'antd';
-import { InboxOutlined, RollbackOutlined, SearchOutlined } from '@ant-design/icons';
+import { Button, Drawer, Dropdown, Empty, Input, Tabs, Tag, message } from 'antd';
+import {
+  DownloadOutlined,
+  InboxOutlined,
+  RollbackOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { api } from '../api.js';
 import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
 import type {
@@ -37,9 +42,33 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [memoriesLoading, setMemoriesLoading] = useState(false);
   const [memoryBusyId, setMemoryBusyId] = useState<number | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [tab, setTab] = useState('logs');
   const memoriesSeqRef = useRef(0);
   const [msgApi, contextHolder] = message.useMessage();
+
+  const handleExport = async (format: 'markdown' | 'json') => {
+    setExporting(true);
+    try {
+      const { blob, filename } = await api.exportBackup(format);
+      const url = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      msgApi.success(`已导出 ${filename}`);
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const load = async (q: string, append = false) => {
     setLoading(true);
@@ -231,6 +260,22 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
       onClose={onClose}
       size="large"
       styles={{ body: { padding: '8px 16px 16px' } }}
+      extra={
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: [
+              { key: 'markdown', label: '导出为 Markdown (.md)' },
+              { key: 'json', label: '导出为 JSON (.json)' },
+            ],
+            onClick: ({ key }) => void handleExport(key as 'markdown' | 'json'),
+          }}
+        >
+          <Button size="small" icon={<DownloadOutlined />} loading={exporting}>
+            导出备份
+          </Button>
+        </Dropdown>
+      }
     >
       {contextHolder}
       <Tabs

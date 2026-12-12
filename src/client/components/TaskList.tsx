@@ -5,13 +5,21 @@ import {
   ClockCircleOutlined,
   CloseOutlined,
   DownOutlined,
+  MessageOutlined,
   RightOutlined,
   RollbackOutlined,
+  SettingOutlined,
   StopOutlined,
 } from '@ant-design/icons';
-import type { TaskAction, TaskItem, TaskStatus } from '../../shared/types.js';
+import type { SyncState, TaskAction, TaskItem, TaskStatus } from '../../shared/types.js';
 
 const ACTIVE_PREVIEW_LIMIT = 10;
+
+const ONBOARDING_EXAMPLES = [
+  '明天下午三点给客户发报价单',
+  '最近两周晚上在备考，周末尽量少排杂事',
+  '今天忙了一整天有点累，晚点早点睡',
+];
 
 interface TaskListProps {
   today: string;
@@ -19,7 +27,11 @@ interface TaskListProps {
   snoozedTasks: TaskItem[];
   archivedTasks: TaskItem[];
   hasAnyTasks: boolean;
+  syncState?: SyncState;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
+  onOpenSettings?: () => void;
+  onPrefillCapture?: (text: string) => void;
+  onFollowUp?: (task: TaskItem) => void;
 }
 
 const ARCHIVE_STATUS_LABEL: Record<TaskStatus, { text: string; color: string }> = {
@@ -36,7 +48,11 @@ export function TaskList({
   snoozedTasks,
   archivedTasks,
   hasAnyTasks,
+  syncState,
   onAction,
+  onOpenSettings,
+  onPrefillCapture,
+  onFollowUp,
 }: TaskListProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showFolded, setShowFolded] = useState(false);
@@ -72,12 +88,65 @@ export function TaskList({
 
         {activeTasks.length === 0 ? (
           !hasAnyTasks ? (
-            <div className="rounded-xl border border-dashed border-zinc-800 py-8">
-              <Empty
-                description="还没有任务，在上方输入框随便记点什么吧"
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-              />
-            </div>
+            syncState && syncState.ai_mode === 'api' && !syncState.ai_configured ? (
+              <div className="rounded-xl border border-dashed border-zinc-800 bg-[#141417]/60 px-5 py-6 text-center space-y-3">
+                <div className="text-sm font-medium text-zinc-200">
+                  先配好 AI，即可自动整理你的随手记
+                </div>
+                <div className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed">
+                  支持内置 API 模型或外部 Agent 托管（Claude Code / Codex / OpenClaw）。
+                  {syncState.pending_count > 0
+                    ? ` 你记下的 ${syncState.pending_count} 条内容已安全保存，配好后会自动整理。`
+                    : ' 配好后在顶部随手输入即可，无需手动建卡片。'}
+                </div>
+                {onOpenSettings && (
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<SettingOutlined />}
+                    onClick={onOpenSettings}
+                  >
+                    打开设置
+                  </Button>
+                )}
+              </div>
+            ) : onPrefillCapture ? (
+              <div className="rounded-xl border border-dashed border-zinc-800 bg-[#141417]/60 px-5 py-5 space-y-3">
+                <div className="text-center space-y-1">
+                  <div className="text-sm font-medium text-zinc-200">
+                    随便记点什么，AI 会帮你分清待办与碎碎念
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    不用填表单、不用选日期；点下面任意一句填入输入框试试：
+                  </div>
+                </div>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {ONBOARDING_EXAMPLES.map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      onClick={() => onPrefillCapture(sample)}
+                      className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-200 transition cursor-pointer text-left"
+                    >
+                      “{sample}”
+                    </button>
+                  ))}
+                </div>
+                {syncState && syncState.pending_count > 0 && (
+                  <div className="text-center text-[11px] text-zinc-500">
+                    当前有 {syncState.pending_count} 条记录等待整理
+                    {syncState.ai_mode === 'external' ? '（外部 Agent 托管中）' : '...'}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-zinc-800 py-8">
+                <Empty
+                  description="还没有任务，在上方输入框随便记点什么吧"
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                />
+              </div>
+            )
           ) : (
             <div className="text-xs text-zinc-500 py-2">暂无其他活跃任务</div>
           )
@@ -164,6 +233,19 @@ export function TaskList({
                       {task.source_log_content && (
                         <div className="rounded bg-zinc-900/80 px-2.5 py-1.5 text-[11px] text-zinc-500">
                           来源：{task.source_log_content}
+                        </div>
+                      )}
+                      {onFollowUp && (
+                        <div>
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={<MessageOutlined />}
+                            className="!px-0 !text-xs text-emerald-400"
+                            onClick={() => onFollowUp(task)}
+                          >
+                            补充进度 / 改期
+                          </Button>
                         </div>
                       )}
                     </div>

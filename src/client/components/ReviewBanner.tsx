@@ -131,7 +131,7 @@ export function ReviewDrawer({ open, aiMode, onClose, onReviewGenerated }: Revie
           {aiMode === 'external' ? '派发回顾任务给外部 Agent' : '手动立即生成简报'}
         </div>
         <div className="flex flex-wrap gap-2">
-          {(['morning', 'evening', 'salvage'] as const).map((type) => (
+          {(['morning', 'evening', 'salvage', 'summary'] as const).map((type) => (
             <Button
               key={type}
               size="small"
