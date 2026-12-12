@@ -2,15 +2,13 @@
 
 > 随手写一句，AI 拆成待办与记忆，该回头看的它会自己递上来。
 
-单 Docker 容器自托管，数据只存在你自己的 `app.db` 里；AI 请求由你的容器直接发给你选的厂商，没有中转服务器，也不含遥测。
-
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![365 开源计划 #051](https://img.shields.io/badge/365%20%E5%BC%80%E6%BA%90%E8%AE%A1%E5%88%92-%23051-1f6feb)](https://github.com/rockbenben/365opensource)
 
 [⬇ 三步部署](#快速开始) · [Releases](https://github.com/rockbenben/minday/releases) · [环境变量模板](.env.example)
 
 ![minday 看板：顶部捕获框、晨间定调简报卡与今日焦点任务](docs/screenshot.png)
 
-给愿意自己跑一个容器、又不想把碎碎念交给云端 SaaS 的人：不用建项目、也不用挑标签——它记得住背景，也会在合适的时候把该做的事递回你眼前。
+单 Docker 容器自托管，数据只存在你自己的 `app.db` 里；AI 请求由你的容器直接发给你选的厂商，没有中转服务器，也不含遥测。给愿意自己跑一个容器、又不想把碎碎念交给云端 SaaS 的人：不用建项目、也不用挑标签——它记得住背景，也会在合适的时候把该做的事递回你眼前。
 
 ## 支持范围
 
