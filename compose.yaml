@@ -1,25 +1,26 @@
-# Minday 自托管部署（NAS / 家用服务器）
-# 数据只有一份：DATA_DIR/app.db，其余设置都在网页里改，也存在这个库里。
-# 用法：cp .env.example .env → 填 APP_PASSWORD → docker compose up -d → http://<NAS-IP>:3000
-
 services:
-  app:
+  minday:
     image: ghcr.io/rockbenben/minday:latest
-    # 从源码本地构建时用 build，走发布镜像时 docker compose pull 即可
-    build: .
-    init: true
     restart: unless-stopped
-    # 数据目录属主不是 1000 时，在 .env 里设 PUID/PGID（ls -nd 目录 可查）
-    user: "${PUID:-1000}:${PGID:-1000}"
+    init: true
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    # 数据目录属主不是 1000:1000 时取消注释并改成对应 UID:GID（ls -nd ./data 可查）
+    # user: "1000:1000"
     ports:
-      # 宿主机端口，容器内固定 3000
-      - "${PORT:-3000}:3000"
+      - "3000:3000"
     environment:
-      TZ: "${TZ:-Asia/Shanghai}"
-      APP_PASSWORD: "${APP_PASSWORD:?请先在 .env 里设置 APP_PASSWORD}"
+      TZ: Asia/Shanghai
+      APP_PASSWORD: change-me-please # 必填，请改成自己的登录密码
+      # TRUST_PROXY: "1"             # 无反向代理、直接暴露公网时改为 "0"
+      # CORS_ORIGINS: ""             # 需要浏览器跨域调 API 时填写
     extra_hosts:
-      # 容器内用 host.docker.internal 访问宿主机 Ollama / LM Studio
-      - "host.docker.internal:host-gateway"
+      - "host.docker.internal:host-gateway" # 供容器访问宿主机 Ollama / LM Studio
     volumes:
-      # NAS 本地目录 → 容器 /app/data；默认本文件同级 ./data，也可填绝对路径
-      - "${DATA_DIR:-./data}:/app/data"
+      - ./data:/app/data # 也可改为绝对路径，如 /volume1/docker/minday:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

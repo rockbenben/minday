@@ -2,8 +2,15 @@ node_modules
 dist
 data
 .git
+.github
+docs
+tests
 .env
+.env.*
 *.db
 *.db-wal
 *.db-shm
+*.md
+compose*.yaml
+vitest.config.ts
 .DS_Store
