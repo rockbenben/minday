@@ -2,8 +2,9 @@ name: 🐳 Build and Push Docker Image
 
 on:
   workflow_dispatch:
-  release:
-    types: [published]
+  push:
+    tags:
+      - 'v*.*.*'
 
 permissions:
   contents: read
@@ -53,25 +54,36 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 📦 Read package.json version
-        id: pkg
+      - name: 📦 Resolve version
+        id: version
         run: |
-          VERSION=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+          fi
+          IS_PRERELEASE=false
+          case "${VERSION}" in
+            *-*) IS_PRERELEASE=true ;;
+          esac
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Read version: ${VERSION}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VERSION} (prerelease=${IS_PRERELEASE})"
 
       - name: 🏷️ Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ steps.registries.outputs.images }}
-          # value= 让 semver tag 取 package.json 版本号而非 git tag，
-          # 这样手动触发（workflow_dispatch，无 tag）也能得到版本号 + latest
+          # 显式控制 latest 标签，避免预发布 tag（如 v1.2.3-rc.1）覆盖 latest
+          flavor: |
+            latest=false
+          # tag 触发优先取 git tag 版本号，手动触发（workflow_dispatch）回退到 package.json
           tags: |
-            type=semver,pattern={{version}},value=${{ steps.pkg.outputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ steps.pkg.outputs.version }}
-            type=semver,pattern={{major}},value=${{ steps.pkg.outputs.version }}
-            type=raw,value=latest
+            type=semver,pattern={{version}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{major}},value=${{ steps.version.outputs.version }}
+            type=raw,value=latest,enable=${{ steps.version.outputs.is_prerelease != 'true' }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
