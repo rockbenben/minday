@@ -1,6 +1,7 @@
 services:
   minday:
     image: ghcr.io/rockbenben/minday:latest
+    container_name: minday
     restart: unless-stopped
     init: true
     stop_grace_period: 30s

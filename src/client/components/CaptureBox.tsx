@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import {
   BellOutlined,
+  GithubOutlined,
   HistoryOutlined,
   LoadingOutlined,
   SendOutlined,
@@ -11,6 +12,8 @@ import {
 } from '@ant-design/icons';
 import type { SyncState } from '../../shared/types.js';
 import { BrandMark } from './BrandMark.js';
+
+const GITHUB_REPO_URL = 'https://github.com/rockbenben/minday';
 
 interface CaptureBoxProps {
   syncState: SyncState;
@@ -189,6 +192,18 @@ export function CaptureBox({
             >
               <span className="hidden sm:inline">设置</span>
             </Button>
+          </Tooltip>
+          <Tooltip title="GitHub 仓库">
+            <Button
+              type="text"
+              size="small"
+              icon={<GithubOutlined />}
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="GitHub 仓库"
+              className="text-zinc-400 hover:text-zinc-100"
+            />
           </Tooltip>
         </div>
       </div>
