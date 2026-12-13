@@ -24,6 +24,7 @@ import { applyReducerResult, type ApplyReducerOutcome } from './ai/reducer.js';
 import { persistReviewResult } from './ai/reviewer.js';
 import {
   isAiConfigured,
+  readAiConfigSource,
   readAiMode,
   readExternalAgentConfig,
   readPushConfig,
@@ -32,9 +33,10 @@ import {
 } from './ai/settings.js';
 import { validateCronExpr, type CronManager } from './cron.js';
 import {
-  getSetting,
+  DEFAULT_USER_ID,
+  getUserSetting,
   inTransaction,
-  setSetting,
+  setUserSetting,
   wakeExpiredSnoozedTasks,
 } from './db.js';
 import type { EventHub } from './events.js';
@@ -53,7 +55,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
   return `# minday · 外部 Agent 全功能托管接入指南
 
 服务地址：\`${cleanBase}\`
-鉴权请求头：\`Authorization: Bearer <api_token>\`
+鉴权请求头：\`Authorization: Bearer <api_token>\`（每位用户拥有独立 Token，仅读写该用户隔离空间内的记录、任务、记忆、简报与个人设置）
 
 > 本系统支持外部订阅 Agent（Claude Code / Codex / Antigravity / OpenClaw 等）通过 **REST API** 或 **Streamable HTTP MCP（\`${cleanBase}/api/mcp\`）** 完整接管整理、回顾、任务操作、记忆与调度。
 
@@ -76,7 +78,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore | focus | unfocus\`）。
 8. \`POST /api/tasks/:id/steps\`：子步骤双写勾选（\`{ action: "toggle", step_id, done? }\`）；\`POST /api/tasks/:id/breakdown\` 触发单条 AI 卡内深度拆解。
 9. \`GET /api/agent/memories\` / \`POST /api/agent/memories/:id/archive|restore\`：管理个人背景记忆。
-10. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`；将某项 Cron 设为空字符串 \`""\` 可关闭该定时简报）。
+10. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`aiConfigSource\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`；将某项 Cron 设为空字符串 \`""\` 可关闭该定时简报）。
 11. \`GET /api/agent/skill\`：导出即用 \`SKILL.md\`。
 
 ### 方式 C：Webhook 唤醒（可选）
@@ -120,7 +122,7 @@ description: Connect to minday personal assistant at ${cleanBase} to process pen
 # minday External Agent Skill
 
 Target server: \`${cleanBase}\`
-Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`
+Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\` (each user has an isolated workspace and personal Bearer token)
 
 ## Connection Options
 
@@ -148,6 +150,7 @@ Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`
 }
 
 export interface AgentContextOpts {
+  userId?: number;
   tz?: string;
   from?: string;
   to?: string;
@@ -162,28 +165,29 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
 }
 
 export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {}) {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const timeCtx = getTimeContext(opts.tz);
-  wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
+  wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso, userId);
 
   const logLimit = clampInt(opts.logLimit, 50, 1, 200);
   const includeArchived = Boolean(opts.includeArchived);
 
   const pendingTotalRow = db
     .prepare(
-      `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+      `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
     )
-    .get() as { cnt: number } | undefined;
+    .get(userId) as { cnt: number } | undefined;
   const pendingTotal = Number(pendingTotalRow?.cnt ?? 0);
 
   const pendingRows = db
     .prepare(
       `SELECT id, content, source, process_status, created_at
        FROM raw_logs
-       WHERE process_status IN ('pending', 'failed')
+       WHERE user_id = ? AND process_status IN ('pending', 'failed')
        ORDER BY id ASC
        LIMIT 100`,
     )
-    .all() as Array<{
+    .all(userId) as Array<{
     id: number;
     content: string;
     source: string;
@@ -203,8 +207,8 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
     };
   });
 
-  const where: string[] = [];
-  const params: Array<string | number> = [];
+  const where: string[] = ['user_id = ?'];
+  const params: Array<string | number> = [userId];
   if (opts.from) {
     where.push('substr(created_at, 1, 10) >= ?');
     params.push(opts.from);
@@ -213,7 +217,7 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
     where.push('substr(created_at, 1, 10) <= ?');
     params.push(opts.to);
   }
-  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const whereSql = `WHERE ${where.join(' AND ')}`;
   const logs = db
     .prepare(
       `SELECT id, content, source, process_status, ai_summary, error_detail, created_at
@@ -227,20 +231,20 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
   const openTaskRows = db
     .prepare(
       `${TASK_SELECT_SQL}
-       WHERE t.status IN ('active', 'snoozed')
+       WHERE t.user_id = ? AND t.status IN ('active', 'snoozed')
        ORDER BY t.is_focus DESC, t.due_date IS NULL ASC, t.due_date ASC, t.updated_at DESC`,
     )
-    .all() as Array<Record<string, unknown>>;
+    .all(userId) as Array<Record<string, unknown>>;
   const openTasks = openTaskRows.map(hydrateTaskRow);
 
   const closedTaskRows = db
     .prepare(
       `${TASK_SELECT_SQL}
-       WHERE t.status IN ('done', 'dropped', 'ignored')
+       WHERE t.user_id = ? AND t.status IN ('done', 'dropped', 'ignored')
        ORDER BY t.updated_at DESC
        LIMIT ?`,
     )
-    .all(includeArchived ? 100 : 20) as Array<Record<string, unknown>>;
+    .all(userId, includeArchived ? 100 : 20) as Array<Record<string, unknown>>;
   const closedTasks = closedTaskRows.map(hydrateTaskRow);
 
   const stale5d = addDaysToDateStr(timeCtx.date, -5);
@@ -256,29 +260,30 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
     .prepare(
       `SELECT id, content, source_log_id, created_at
        FROM memory_notes
-       WHERE active = 1
+       WHERE user_id = ? AND active = 1
        ORDER BY id DESC
        LIMIT 20`,
     )
-    .all() as Array<Record<string, unknown>>;
+    .all(userId) as Array<Record<string, unknown>>;
 
   const recentReviews = db
     .prepare(
       `SELECT id, review_type, content, read_at, created_at
        FROM reviews
-       WHERE content != 'SILENT'
+       WHERE user_id = ? AND content != 'SILENT'
        ORDER BY id DESC
        LIMIT 10`,
     )
-    .all() as Array<Record<string, unknown>>;
+    .all(userId) as Array<Record<string, unknown>>;
 
   const lastReviewsRows = db
     .prepare(
       `SELECT review_type, MAX(created_at) AS last_at
        FROM reviews
+       WHERE user_id = ?
        GROUP BY review_type`,
     )
-    .all() as Array<{ review_type: string; last_at: string }>;
+    .all(userId) as Array<{ review_type: string; last_at: string }>;
   const lastReviewsByType: Record<string, string | null> = {
     morning: null,
     evening: null,
@@ -289,10 +294,10 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
     lastReviewsByType[row.review_type] = row.last_at;
   }
 
-  const pushCfg = readPushConfig(db);
-  const extCfg = readExternalAgentConfig(db);
-  const pendingJobs = listOpenAgentJobs(db, timeCtx.iso);
-  const seen = readAgentSeen(db);
+  const pushCfg = readPushConfig(db, userId);
+  const extCfg = readExternalAgentConfig(db, userId);
+  const pendingJobs = listOpenAgentJobs(db, timeCtx.iso, userId);
+  const seen = readAgentSeen(db, userId);
 
   return {
     time: {
@@ -302,9 +307,9 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
       iso: timeCtx.iso,
       weekday: timeCtx.weekday,
     },
-    ai_mode: readAiMode(db),
-    daily_brief: getSetting(db, 'daily_brief') ?? '',
-    daily_brief_at: getSetting(db, 'daily_brief_at') || null,
+    ai_mode: readAiMode(db, userId),
+    daily_brief: getUserSetting(db, userId, 'daily_brief') ?? '',
+    daily_brief_at: getUserSetting(db, userId, 'daily_brief_at') || null,
     pending_total: pendingTotal,
     has_more_pending: pendingTotal > pendingLogs.length,
     pending_logs: pendingLogs,
@@ -317,9 +322,9 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
     recent_reviews: recentReviews.map((r) => ({ ...r })),
     last_reviews_by_type: lastReviewsByType,
     schedule: {
-      cron_morning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
-      cron_evening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
-      cron_salvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
+      cron_morning: getUserSetting(db, userId, 'cron_morning') ?? '0 9 * * *',
+      cron_evening: getUserSetting(db, userId, 'cron_evening') ?? '0 21 * * *',
+      cron_salvage: getUserSetting(db, userId, 'cron_salvage') ?? '0 20 */3 * *',
     },
     push_configured: {
       bark: Boolean(pushCfg.barkUrl.trim()),
@@ -336,8 +341,9 @@ export async function applyAgentPatch(
   db: DatabaseSync,
   queue: AiJobQueue,
   payload: AgentPatchPayload,
-  opts: { tz?: string; events?: EventHub; agentName?: string } = {},
+  opts: { userId?: number; tz?: string; events?: EventHub; agentName?: string } = {},
 ): Promise<ApplyReducerOutcome & { remaining_pending_count: number }> {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const targetIds = new Set<number>(payload.processed_log_ids ?? []);
   for (const op of payload.ops) {
     if ('source_log_id' in op && typeof op.source_log_id === 'number') {
@@ -345,9 +351,9 @@ export async function applyAgentPatch(
     }
   }
 
-  const outcome = await queue.enqueue('agent-patch', async () => {
+  const outcome = await queue.enqueueForUser(userId, 'agent-patch', async () => {
     const timeCtx = getTimeContext(opts.tz);
-    wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
+    wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso, userId);
 
     const actionableLogs: Array<{
       id: number;
@@ -359,10 +365,10 @@ export async function applyAgentPatch(
 
     if (targetIds.size > 0) {
       const stmt = db.prepare(
-        'SELECT id, content, source, process_status, created_at FROM raw_logs WHERE id = ?',
+        'SELECT id, content, source, process_status, created_at FROM raw_logs WHERE id = ? AND user_id = ?',
       );
       for (const id of targetIds) {
-        const row = stmt.get(id) as
+        const row = stmt.get(id, userId) as
           | {
               id: number;
               content: string;
@@ -387,6 +393,7 @@ export async function applyAgentPatch(
 
     const res = applyReducerResult(db, actionableLogs, payload, timeCtx.iso, {
       allowDirectAgentOps: true,
+      userId,
     });
     for (const pid of alreadyProcessedIds) {
       res.warnings.push(`log_id=${pid} 已处理过，已跳过以防重复`);
@@ -394,24 +401,24 @@ export async function applyAgentPatch(
 
     const remainRow = db
       .prepare(
-        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
       )
-      .get() as { cnt: number } | undefined;
+      .get(userId) as { cnt: number } | undefined;
     const remainingPending = Number(remainRow?.cnt ?? 0);
 
     if (payload.job_id !== undefined) {
-      completeAgentJob(db, payload.job_id, timeCtx.iso);
+      completeAgentJob(db, payload.job_id, timeCtx.iso, userId);
     } else if (remainingPending === 0) {
-      completeOpenJobsByType(db, 'reduce', timeCtx.iso);
+      completeOpenJobsByType(db, 'reduce', timeCtx.iso, userId);
     }
 
-    touchAgentSeen(db, timeCtx.iso, payload.agent_name ?? opts.agentName);
+    touchAgentSeen(db, timeCtx.iso, payload.agent_name ?? opts.agentName, userId);
     return { ...res, remaining_pending_count: remainingPending };
   });
 
-  opts.events?.emit('logs');
-  opts.events?.emit('jobs');
-  opts.events?.emit('dashboard');
+  opts.events?.emit(userId, 'logs');
+  opts.events?.emit(userId, 'jobs');
+  opts.events?.emit(userId, 'dashboard');
   return outcome;
 }
 
@@ -419,29 +426,37 @@ export async function publishAgentReview(
   db: DatabaseSync,
   queue: AiJobQueue,
   payload: AgentReviewPayload,
-  opts: { tz?: string; fetchFn?: typeof fetch; events?: EventHub; agentName?: string } = {},
+  opts: {
+    userId?: number;
+    tz?: string;
+    fetchFn?: typeof fetch;
+    events?: EventHub;
+    agentName?: string;
+  } = {},
 ): Promise<{ silent: boolean; review: ReviewItem; pushErrors: string[] }> {
-  const outcome = await queue.enqueue('agent-review', async () => {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
+  const outcome = await queue.enqueueForUser(userId, 'agent-review', async () => {
     const timeCtx = getTimeContext(opts.tz);
-    wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
+    wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso, userId);
     const persisted = await persistReviewResult(db, payload.review_type, payload, timeCtx, {
+      userId,
       notify: payload.notify ?? true,
       fetchFn: opts.fetchFn,
     });
 
     if (payload.job_id !== undefined) {
-      completeAgentJob(db, payload.job_id, timeCtx.iso);
+      completeAgentJob(db, payload.job_id, timeCtx.iso, userId);
     } else {
-      completeOpenJobsByType(db, payload.review_type, timeCtx.iso);
+      completeOpenJobsByType(db, payload.review_type, timeCtx.iso, userId);
     }
 
-    touchAgentSeen(db, timeCtx.iso, payload.agent_name ?? opts.agentName);
+    touchAgentSeen(db, timeCtx.iso, payload.agent_name ?? opts.agentName, userId);
     return persisted;
   });
 
-  opts.events?.emit('reviews');
-  opts.events?.emit('jobs');
-  opts.events?.emit('dashboard');
+  opts.events?.emit(userId, 'reviews');
+  opts.events?.emit(userId, 'jobs');
+  opts.events?.emit(userId, 'dashboard');
   return outcome;
 }
 
@@ -449,42 +464,45 @@ export function createLogEntry(
   db: DatabaseSync,
   queue: AiJobQueue,
   opts: {
+    userId?: number;
     content: string;
     source: LogSource;
     tz?: string;
     events?: EventHub;
   },
 ): RawLogItem {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const timeCtx = getTimeContext(opts.tz);
   const info = db
     .prepare(
-      `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-       VALUES (?, ?, 'pending', NULL, NULL, ?)`,
+      `INSERT INTO raw_logs (user_id, content, source, process_status, ai_summary, error_detail, created_at)
+       VALUES (?, ?, ?, 'pending', NULL, NULL, ?)`,
     )
-    .run(opts.content, opts.source, timeCtx.iso);
+    .run(userId, opts.content, opts.source, timeCtx.iso);
 
   const id = Number(info.lastInsertRowid);
   const row = db
     .prepare(
-      'SELECT id, content, source, process_status, ai_summary, error_detail, created_at FROM raw_logs WHERE id = ?',
+      'SELECT id, content, source, process_status, ai_summary, error_detail, created_at FROM raw_logs WHERE id = ? AND user_id = ?',
     )
-    .get(id) as unknown as RawLogItem;
+    .get(id, userId) as unknown as RawLogItem;
 
-  const mode = readAiMode(db);
-  if (mode === 'api' && isAiConfigured(db)) {
-    queue.scheduleReduce();
+  const mode = readAiMode(db, userId);
+  if (mode === 'api' && isAiConfigured(db, userId)) {
+    queue.scheduleReduce(userId);
   } else if (mode === 'external') {
-    queue.scheduleExternalNotify();
+    queue.scheduleExternalNotify(userId);
   }
 
-  opts.events?.emit('logs', { logId: id });
-  opts.events?.emit('dashboard');
+  opts.events?.emit(userId, 'logs', { logId: id });
+  opts.events?.emit(userId, 'dashboard');
   return { ...row };
 }
 
 export function searchLogsData(
   db: DatabaseSync,
   params: {
+    userId?: number;
     q?: string;
     from?: string;
     to?: string;
@@ -493,6 +511,7 @@ export function searchLogsData(
     offset?: number;
   } = {},
 ): { logs: RawLogItem[]; total: number } {
+  const userId = params.userId ?? DEFAULT_USER_ID;
   const limit = clampInt(params.limit, 50, 1, 200);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const q = (params.q ?? '').trim();
@@ -500,8 +519,8 @@ export function searchLogsData(
   const to = (params.to ?? '').trim();
   const status = (params.status ?? '').trim();
 
-  const clauses: string[] = [];
-  const sqlParams: Array<string | number> = [];
+  const clauses: string[] = ['user_id = ?'];
+  const sqlParams: Array<string | number> = [userId];
 
   if (q) {
     clauses.push(
@@ -522,7 +541,7 @@ export function searchLogsData(
     sqlParams.push(status);
   }
 
-  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const whereSql = `WHERE ${clauses.join(' AND ')}`;
   const totalRow = db
     .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs ${whereSql}`)
     .get(...sqlParams) as { cnt: number };
@@ -547,12 +566,13 @@ export function executeTaskAction(
   db: DatabaseSync,
   taskId: string,
   action: TaskAction,
-  opts: { tz?: string; events?: EventHub } = {},
+  opts: { userId?: number; tz?: string; events?: EventHub } = {},
 ): { task: TaskItem; log_id: number } | null {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const timeCtx = getTimeContext(opts.tz);
   const existing = db
-    .prepare('SELECT id, title FROM tasks WHERE id = ?')
-    .get(taskId) as { id: string; title: string } | undefined;
+    .prepare('SELECT id, title FROM tasks WHERE id = ? AND user_id = ?')
+    .get(taskId, userId) as { id: string; title: string } | undefined;
 
   if (!existing) return null;
 
@@ -603,49 +623,45 @@ export function executeTaskAction(
   let logId = 0;
   inTransaction(db, () => {
     if (action === 'focus') {
-      demoteExcessFocusTasks(db, taskId);
+      demoteExcessFocusTasks(db, taskId, userId);
       db.prepare(
         `UPDATE tasks
          SET status = 'active',
              snooze_until = NULL,
              is_focus = 1,
              updated_at = ?
-         WHERE id = ?`,
-      ).run(timeCtx.iso, taskId);
+         WHERE id = ? AND user_id = ?`,
+      ).run(timeCtx.iso, taskId, userId);
     } else if (action === 'unfocus') {
       db.prepare(
         `UPDATE tasks
          SET is_focus = 0,
              updated_at = ?
-         WHERE id = ?`,
-      ).run(timeCtx.iso, taskId);
+         WHERE id = ? AND user_id = ?`,
+      ).run(timeCtx.iso, taskId, userId);
     } else {
-      // 关闭任务时不抹掉 is_focus / zombie_reason：这两个标记决定任务出现在
-      // 「今日焦点」还是「长期滞留打捞」，5 秒内撤销要原样带回。看板的焦点/
-      // 打捞/活跃三条查询都带 status='active'，完成、搁置与归档查询不看这两个标记，
-      // 所以留在关闭态上的标记不会让任务重新露出来。
       db.prepare(
         `UPDATE tasks
          SET status = ?,
              snooze_until = ?,
              updated_at = ?
-         WHERE id = ?`,
-      ).run(nextStatus, snoozeUntil, timeCtx.iso, taskId);
+         WHERE id = ? AND user_id = ?`,
+      ).run(nextStatus, snoozeUntil, timeCtx.iso, taskId, userId);
     }
 
     const logRes = db
       .prepare(
-        `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-         VALUES (?, 'quick_action', 'skipped', '快捷状态双写', NULL, ?)`,
+        `INSERT INTO raw_logs (user_id, content, source, process_status, ai_summary, error_detail, created_at)
+         VALUES (?, ?, 'quick_action', 'skipped', '快捷状态双写', NULL, ?)`,
       )
-      .run(logContent, timeCtx.iso);
+      .run(userId, logContent, timeCtx.iso);
     logId = Number(logRes.lastInsertRowid);
   });
 
-  const updated = getTaskById(db, taskId)!;
+  const updated = getTaskById(db, taskId, userId)!;
 
-  opts.events?.emit('logs', { logId });
-  opts.events?.emit('dashboard');
+  opts.events?.emit(userId, 'logs', { logId });
+  opts.events?.emit(userId, 'dashboard');
 
   return {
     task: updated,
@@ -657,14 +673,15 @@ export function executeTaskStepAction(
   db: DatabaseSync,
   taskId: string,
   payload: TaskStepActionPayload,
-  opts: { tz?: string; events?: EventHub } = {},
+  opts: { userId?: number; tz?: string; events?: EventHub } = {},
 ):
   | { ok: true; task: TaskItem; log_id: number }
   | { ok: false; status: 404; error: string } {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const timeCtx = getTimeContext(opts.tz);
   const existing = db
-    .prepare('SELECT id, title, steps_json FROM tasks WHERE id = ?')
-    .get(taskId) as { id: string; title: string; steps_json: string } | undefined;
+    .prepare('SELECT id, title, steps_json FROM tasks WHERE id = ? AND user_id = ?')
+    .get(taskId, userId) as { id: string; title: string; steps_json: string } | undefined;
 
   if (!existing) {
     return { ok: false, status: 404, error: `任务 ${taskId} 不存在` };
@@ -688,22 +705,22 @@ export function executeTaskStepAction(
       `UPDATE tasks
        SET steps_json = ?,
            updated_at = ?
-       WHERE id = ?`,
-    ).run(JSON.stringify(steps), timeCtx.iso, taskId);
+       WHERE id = ? AND user_id = ?`,
+    ).run(JSON.stringify(steps), timeCtx.iso, taskId, userId);
 
     const logRes = db
       .prepare(
-        `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-         VALUES (?, 'quick_action', 'skipped', '步骤勾选双写', NULL, ?)`,
+        `INSERT INTO raw_logs (user_id, content, source, process_status, ai_summary, error_detail, created_at)
+         VALUES (?, ?, 'quick_action', 'skipped', '步骤勾选双写', NULL, ?)`,
       )
-      .run(logContent, timeCtx.iso);
+      .run(userId, logContent, timeCtx.iso);
     logId = Number(logRes.lastInsertRowid);
   });
 
-  const updatedParent = getTaskById(db, taskId)!;
+  const updatedParent = getTaskById(db, taskId, userId)!;
 
-  opts.events?.emit('logs', { logId });
-  opts.events?.emit('dashboard');
+  opts.events?.emit(userId, 'logs', { logId });
+  opts.events?.emit(userId, 'dashboard');
 
   return {
     ok: true,
@@ -716,16 +733,18 @@ export function getSafeAgentSettings(
   db: DatabaseSync,
   env: NodeJS.ProcessEnv = process.env,
   tz?: string,
+  userId: number = DEFAULT_USER_ID,
 ) {
   const timeCtx = getTimeContext(tz);
-  const ext = readExternalAgentConfig(db);
+  const ext = readExternalAgentConfig(db, userId);
   return {
-    aiMode: readAiMode(db),
-    cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
-    cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
-    cronSalvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
-    publicUrl: ext.publicUrl || resolvePublicBaseUrl(db, env),
-    aiConfigured: isAiConfigured(db),
+    aiMode: readAiMode(db, userId),
+    aiConfigSource: readAiConfigSource(db, userId),
+    cronMorning: getUserSetting(db, userId, 'cron_morning') ?? '0 9 * * *',
+    cronEvening: getUserSetting(db, userId, 'cron_evening') ?? '0 21 * * *',
+    cronSalvage: getUserSetting(db, userId, 'cron_salvage') ?? '0 20 */3 * *',
+    publicUrl: ext.publicUrl || resolvePublicBaseUrl(db, env, undefined, userId),
+    aiConfigured: isAiConfigured(db, userId),
     tz: timeCtx.tz,
   };
 }
@@ -737,8 +756,9 @@ export function updateSafeAgentSettings(
   env: NodeJS.ProcessEnv,
   tz: string | undefined,
   payload: AgentSafeSettingsUpdate,
-  opts: { events?: EventHub; agentName?: string } = {},
+  opts: { userId?: number; events?: EventHub; agentName?: string } = {},
 ) {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const cronPairs: Array<[string, string | undefined, string]> = [
     ['cron_morning', payload.cronMorning, '晨间简报 Cron'],
     ['cron_evening', payload.cronEvening, '晚间捡漏 Cron'],
@@ -756,38 +776,44 @@ export function updateSafeAgentSettings(
   const timeCtx = getTimeContext(tz);
   inTransaction(db, () => {
     if (payload.aiMode === 'api' || payload.aiMode === 'external') {
-      saveAiMode(db, payload.aiMode);
+      saveAiMode(db, payload.aiMode, userId);
     }
     for (const [key, expr] of cronPairs) {
       if (expr !== undefined) {
-        setSetting(db, key, expr.trim());
+        setUserSetting(db, userId, key, expr.trim());
       }
     }
     if (payload.publicUrl !== undefined) {
-      const ext = readExternalAgentConfig(db);
-      saveExternalAgentConfig(db, {
-        ...ext,
-        publicUrl: payload.publicUrl.trim().replace(/\/+$/, ''),
-      });
+      const ext = readExternalAgentConfig(db, userId);
+      saveExternalAgentConfig(
+        db,
+        {
+          ...ext,
+          publicUrl: payload.publicUrl.trim().replace(/\/+$/, ''),
+        },
+        userId,
+      );
     }
-    touchAgentSeen(db, timeCtx.iso, opts.agentName);
+    touchAgentSeen(db, timeCtx.iso, opts.agentName, userId);
   });
 
-  if (readAiMode(db) === 'external') {
-    queue.clearPendingTimers();
+  if (readAiMode(db, userId) === 'external') {
+    queue.clearPendingTimers(userId);
   }
-  cron.reload();
+  cron.reloadUser(userId);
 
-  if (readAiMode(db) === 'api' && isAiConfigured(db)) {
+  if (readAiMode(db, userId) === 'api' && isAiConfigured(db, userId)) {
     const pending = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
-      .get() as { cnt: number };
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status = 'pending'`,
+      )
+      .get(userId) as { cnt: number };
     if ((pending?.cnt ?? 0) > 0) {
-      queue.scheduleReduce();
+      queue.scheduleReduce(userId);
     }
   }
 
-  opts.events?.emit('settings');
-  opts.events?.emit('dashboard');
-  return getSafeAgentSettings(db, env, tz);
+  opts.events?.emit(userId, 'settings');
+  opts.events?.emit(userId, 'dashboard');
+  return getSafeAgentSettings(db, env, tz, userId);
 }

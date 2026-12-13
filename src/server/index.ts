@@ -47,54 +47,66 @@ function main(): void {
   const events = new EventHub();
   const queue = new AiJobQueue();
 
-  queue.setReduceHandler(async () => {
+  queue.setReduceHandler(async (userId) => {
     await runReducerBatch(db, {
+      userId,
       tz,
-      onStart: () => events.emit('dashboard'),
-      onMorePending: () => queue.ensureReduceScheduled(),
+      onStart: () => events.emit(userId, 'dashboard'),
+      onMorePending: () => queue.ensureReduceScheduled(userId),
     });
-    events.emit('logs');
-    events.emit('dashboard');
+    events.emit(userId, 'logs');
+    events.emit(userId, 'dashboard');
   });
 
-  queue.setExternalNotifyHandler(async () => {
-    if (readAiMode(db) !== 'external') return;
+  queue.setExternalNotifyHandler(async (userId) => {
+    if (readAiMode(db, userId) !== 'external') return;
     const pendingRow = db
       .prepare(
-        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
       )
-      .get() as { cnt: number } | undefined;
+      .get(userId) as { cnt: number } | undefined;
     const pendingCount = Number(pendingRow?.cnt ?? 0);
     if (pendingCount === 0) return;
 
     const timeCtx = getTimeContext(tz);
     const { job } = enqueueAgentJob(db, {
+      userId,
       jobType: 'reduce',
       triggerSource: 'capture',
       nowIso: timeCtx.iso,
       dedupePending: true,
     });
-    events.emit('jobs', { jobId: job.id, jobType: 'reduce' });
-    events.emit('dashboard');
+    events.emit(userId, 'jobs', { jobId: job.id, jobType: 'reduce' });
+    events.emit(userId, 'dashboard');
 
-    await dispatchExternalAgentWebhook(db, {
-      event: 'logs.pending',
-      job,
-      pendingLogsCount: pendingCount,
-      publicUrl: resolvePublicBaseUrl(db, process.env),
-      nowIso: timeCtx.iso,
-    });
+    await dispatchExternalAgentWebhook(
+      db,
+      {
+        event: 'logs.pending',
+        job,
+        pendingLogsCount: pendingCount,
+        publicUrl: resolvePublicBaseUrl(db, process.env, undefined, userId),
+        nowIso: timeCtx.iso,
+      },
+      { userId },
+    );
   });
 
   const cron = new CronManager(db, queue, tz, { events, env: process.env });
   cron.reload();
 
-  if (readAiMode(db) === 'api' && isAiConfigured(db)) {
-    const pendingRow = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
-      .get() as { cnt: number };
-    if ((pendingRow?.cnt ?? 0) > 0) {
-      queue.scheduleReduce();
+  const activeUsers = db
+    .prepare('SELECT id FROM users WHERE disabled = 0')
+    .all() as Array<{ id: number }>;
+  const pendingStmt = db.prepare(
+    `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status = 'pending'`,
+  );
+  for (const u of activeUsers) {
+    if (readAiMode(db, u.id) === 'api' && isAiConfigured(db, u.id)) {
+      const pendingRow = pendingStmt.get(u.id) as { cnt: number } | undefined;
+      if ((pendingRow?.cnt ?? 0) > 0) {
+        queue.scheduleReduce(u.id);
+      }
     }
   }
 

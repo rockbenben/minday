@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import {
   BellOutlined,
+  ControlOutlined,
   HistoryOutlined,
   LoadingOutlined,
   SendOutlined,
@@ -9,13 +10,14 @@ import {
   SyncOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import type { SyncState } from '../../shared/types.js';
+import type { AuthUser, SyncState } from '../../shared/types.js';
 import { NO_AUTOFILL_DATA_ATTRS } from '../utils/noAutofill.js';
 import { BrandMark } from './BrandMark.js';
 
 interface CaptureBoxProps {
   syncState: SyncState;
   syncing?: boolean;
+  currentUser?: AuthUser | null;
   prefill?: { text: string; seq: number } | null;
   /** 成功保存返回 true；失败由上层提示，输入框保留原文供重试。 */
   onSubmitLog: (content: string) => Promise<boolean>;
@@ -23,17 +25,20 @@ interface CaptureBoxProps {
   onOpenReviews: () => void;
   onOpenLogs: () => void;
   onOpenSettings: () => void;
+  onOpenAdmin?: () => void;
 }
 
 export function CaptureBox({
   syncState,
   syncing = false,
+  currentUser,
   prefill,
   onSubmitLog,
   onSyncNow,
   onOpenReviews,
   onOpenLogs,
   onOpenSettings,
+  onOpenAdmin,
 }: CaptureBoxProps) {
   const [text, setText] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -278,6 +283,20 @@ export function CaptureBox({
               <span className="hidden sm:inline">设置</span>
             </Button>
           </Tooltip>
+          {currentUser?.role === 'admin' && onOpenAdmin && (
+            <Tooltip title="管理端">
+              <Button
+                type="text"
+                size="small"
+                icon={<ControlOutlined />}
+                onClick={onOpenAdmin}
+                aria-label="管理端"
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <span className="hidden sm:inline">管理</span>
+              </Button>
+            </Tooltip>
+          )}
         </div>
       </div>
 

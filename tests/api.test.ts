@@ -9,7 +9,13 @@ import { persistReviewResult } from '../src/server/ai/reviewer.js';
 import { saveAiConfig } from '../src/server/ai/settings.js';
 import { assertProductionPassword } from '../src/server/auth.js';
 import { CronManager } from '../src/server/cron.js';
-import { ensureBootstrapSettings, getSetting, openDb } from '../src/server/db.js';
+import {
+  DEFAULT_USER_ID,
+  ensureBootstrapSettings,
+  getUserApiToken,
+  getUserSetting,
+  openDb,
+} from '../src/server/db.js';
 import { getTimeContext } from '../src/server/time.js';
 
 function createTestContext(opts: { llmReply?: string; fetchFn?: typeof fetch } = {}) {
@@ -110,7 +116,7 @@ describe('REST API integration', () => {
 
   it('supports Bearer token capture, lazy snooze wakeup, dual-write quick actions, and review lifecycle', async () => {
     const { db, app } = createTestContext();
-    const apiToken = getSetting(db, 'api_token')!;
+    const apiToken = getUserApiToken(db, DEFAULT_USER_ID);
 
     // Capture with Bearer token
     const capRes = await app.request('http://127.0.0.1:3000/api/logs', {
@@ -260,7 +266,7 @@ describe('REST API integration', () => {
     ).run();
 
     // Bearer token is for external agents only; the web memory routes require a session.
-    const bearer = getSetting(db, 'api_token')!;
+    const bearer = getUserApiToken(db, DEFAULT_USER_ID);
     const bearerDenied = await app.request('http://127.0.0.1:3000/api/memories', {
       headers: { authorization: `Bearer ${bearer}` },
     });
@@ -352,14 +358,14 @@ describe('REST API integration', () => {
     expect(restoreAfterFreeRes.status).toBe(200);
 
     // 网页端操作不应刷新"外部 Agent 最近活跃"时间。
-    expect(getSetting(db, 'last_agent_seen_at')).toBeNull();
+    expect(getUserSetting(db, DEFAULT_USER_ID, 'last_agent_seen_at')).toBeNull();
 
     db.close();
   });
 
   it('normalizes cleared daily_brief_at to null on dashboard and populates it on review', async () => {
     const { db, app } = createTestContext();
-    const apiToken = getSetting(db, 'api_token')!;
+    const apiToken = getUserApiToken(db, DEFAULT_USER_ID);
     const bearer = { authorization: `Bearer ${apiToken}` };
 
     const timeCtx = getTimeContext('Asia/Shanghai');
@@ -446,7 +452,7 @@ describe('REST API integration', () => {
 
   it('supports external agent guide/context/patch/review, log date filtering, and external mode boundaries', async () => {
     const { db, app } = createTestContext();
-    const apiToken = getSetting(db, 'api_token')!;
+    const apiToken = getUserApiToken(db, DEFAULT_USER_ID);
     const bearer = { authorization: `Bearer ${apiToken}` };
 
     // Security boundary: Bearer token cannot access /api/settings
@@ -567,7 +573,7 @@ describe('REST API integration', () => {
 
   it('supports TRUST_PROXY=0 hardening and Bearer-only CORS headers without credentials', async () => {
     const { db, queue, cron } = createTestContext();
-    const apiToken = getSetting(db, 'api_token')!;
+    const apiToken = getUserApiToken(db, DEFAULT_USER_ID);
     const strictEnv: NodeJS.ProcessEnv = {
       NODE_ENV: 'production',
       APP_PASSWORD: 'secret-password',
@@ -661,7 +667,7 @@ describe('REST API integration', () => {
     // 合法 JSON `null` 曾让 body.xxx 抛 TypeError 变成 500，应回到 400。
     {
       const { db, app } = createTestContext();
-      const apiToken = getSetting(db, 'api_token')!;
+      const apiToken = getUserApiToken(db, DEFAULT_USER_ID);
       const nullCapture = await app.request('http://127.0.0.1:3000/api/logs', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiToken}` },

@@ -1,23 +1,30 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  AI_PRESETS,
   createDefaultAiConfigStore,
   findCatalogProviderByUrl,
   isPrivateOrLocalUrl,
+  presetMatchesUrl,
   reconcileThinking,
 } from '../../shared/aiCatalog.js';
 import type {
+  AiConfigSource,
   AiConfigStore,
   AiEndpoint,
   AiMode,
   AiThinkingLevel,
   ExternalAgentConfig,
   PushConfig,
+  SystemAiSummary,
 } from '../../shared/types.js';
 import {
   DEFAULT_EXTERNAL_AGENT_CONFIG,
   DEFAULT_PUSH_CONFIG,
+  DEFAULT_USER_ID,
   getSetting,
+  getUserSetting,
   setSetting,
+  setUserSetting,
 } from '../db.js';
 
 export function maskKey(key: string): string {
@@ -75,8 +82,7 @@ export function configProblem(endpoint: AiEndpoint | undefined): string | null {
   return null;
 }
 
-export function readAiConfig(db: DatabaseSync): AiConfigStore {
-  const raw = getSetting(db, 'ai_config');
+function parseAiConfigJson(raw: string | null): AiConfigStore {
   if (!raw) return createDefaultAiConfigStore();
   try {
     const parsed = JSON.parse(raw) as Partial<AiConfigStore>;
@@ -97,13 +103,99 @@ export function readAiConfig(db: DatabaseSync): AiConfigStore {
   }
 }
 
-export function getActiveAiEndpoint(db: DatabaseSync): AiEndpoint | undefined {
-  const cfg = readAiConfig(db);
+export function readSystemAiConfig(db: DatabaseSync): AiConfigStore {
+  return parseAiConfigJson(getSetting(db, 'ai_config'));
+}
+
+export function saveSystemAiConfig(db: DatabaseSync, cfg: AiConfigStore): void {
+  setSetting(db, 'ai_config', JSON.stringify(cfg));
+}
+
+export const readAiConfig = readSystemAiConfig;
+export const saveAiConfig = saveSystemAiConfig;
+
+export function getSystemActiveAiEndpoint(db: DatabaseSync): AiEndpoint | undefined {
+  const cfg = readSystemAiConfig(db);
   return cfg.endpoints[cfg.activeProviderId];
 }
 
-export function isAiConfigured(db: DatabaseSync): boolean {
-  const ep = getActiveAiEndpoint(db);
+export function getSystemAiSummary(db: DatabaseSync): SystemAiSummary {
+  const ep = getSystemActiveAiEndpoint(db);
+  const configured = configProblem(ep) === null;
+  if (!ep || !ep.baseUrl.trim()) {
+    return { configured: false, providerLabel: '', model: '' };
+  }
+  const epOrigin = originOf(ep.baseUrl);
+  const preset =
+    AI_PRESETS.find((p) => presetMatchesUrl(p, ep.baseUrl)) ??
+    (epOrigin
+      ? AI_PRESETS.find(
+          (p) =>
+            originOf(p.base) === epOrigin ||
+            Boolean(p.allEndpoints?.some((e) => originOf(e.baseUrl) === epOrigin)),
+        )
+      : undefined);
+  const catalogProvider = findCatalogProviderByUrl(ep.baseUrl, ep.protocol);
+  return {
+    configured,
+    providerLabel: preset?.label ?? catalogProvider?.label ?? '自定义服务商',
+    model: ep.model.trim(),
+  };
+}
+
+export function readAiConfigSource(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): AiConfigSource {
+  return getUserSetting(db, userId, 'ai_config_source') === 'custom' ? 'custom' : 'system';
+}
+
+export function saveAiConfigSource(
+  db: DatabaseSync,
+  source: AiConfigSource,
+  userId: number = DEFAULT_USER_ID,
+): void {
+  setUserSetting(db, userId, 'ai_config_source', source);
+}
+
+export function readUserAiConfig(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): AiConfigStore {
+  return parseAiConfigJson(getUserSetting(db, userId, 'ai_config'));
+}
+
+export function saveUserAiConfig(
+  db: DatabaseSync,
+  cfg: AiConfigStore,
+  userId: number = DEFAULT_USER_ID,
+): void {
+  setUserSetting(db, userId, 'ai_config', JSON.stringify(cfg));
+}
+
+export function getUserPersonalAiEndpoint(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): AiEndpoint | undefined {
+  const cfg = readUserAiConfig(db, userId);
+  return cfg.endpoints[cfg.activeProviderId];
+}
+
+export function getActiveAiEndpoint(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): AiEndpoint | undefined {
+  if (readAiConfigSource(db, userId) === 'custom') {
+    return getUserPersonalAiEndpoint(db, userId);
+  }
+  return getSystemActiveAiEndpoint(db);
+}
+
+export function isAiConfigured(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): boolean {
+  const ep = getActiveAiEndpoint(db, userId);
   return configProblem(ep) === null;
 }
 
@@ -195,20 +287,26 @@ export function mergeAiConfig(incoming: AiConfigStore, stored: AiConfigStore): A
   };
 }
 
-export function saveAiConfig(db: DatabaseSync, cfg: AiConfigStore): void {
-  setSetting(db, 'ai_config', JSON.stringify(cfg));
+export function readAiMode(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): AiMode {
+  return getUserSetting(db, userId, 'ai_mode') === 'external' ? 'external' : 'api';
 }
 
-export function readAiMode(db: DatabaseSync): AiMode {
-  return getSetting(db, 'ai_mode') === 'external' ? 'external' : 'api';
+export function saveAiMode(
+  db: DatabaseSync,
+  mode: AiMode,
+  userId: number = DEFAULT_USER_ID,
+): void {
+  setUserSetting(db, userId, 'ai_mode', mode);
 }
 
-export function saveAiMode(db: DatabaseSync, mode: AiMode): void {
-  setSetting(db, 'ai_mode', mode);
-}
-
-export function readPushConfig(db: DatabaseSync): PushConfig {
-  const raw = getSetting(db, 'push_config');
+export function readPushConfig(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): PushConfig {
+  const raw = getUserSetting(db, userId, 'push_config');
   if (!raw) return { ...DEFAULT_PUSH_CONFIG };
   try {
     const parsed = JSON.parse(raw) as Partial<PushConfig>;
@@ -247,12 +345,19 @@ export function mergePushConfig(incoming: Partial<PushConfig>, stored: PushConfi
   };
 }
 
-export function savePushConfig(db: DatabaseSync, cfg: PushConfig): void {
-  setSetting(db, 'push_config', JSON.stringify(cfg));
+export function savePushConfig(
+  db: DatabaseSync,
+  cfg: PushConfig,
+  userId: number = DEFAULT_USER_ID,
+): void {
+  setUserSetting(db, userId, 'push_config', JSON.stringify(cfg));
 }
 
-export function readExternalAgentConfig(db: DatabaseSync): ExternalAgentConfig {
-  const raw = getSetting(db, 'external_agent_config');
+export function readExternalAgentConfig(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): ExternalAgentConfig {
+  const raw = getUserSetting(db, userId, 'external_agent_config');
   if (!raw) return { ...DEFAULT_EXTERNAL_AGENT_CONFIG };
   try {
     const parsed = JSON.parse(raw) as Partial<ExternalAgentConfig>;
@@ -299,6 +404,10 @@ export function mergeExternalAgentConfig(
   };
 }
 
-export function saveExternalAgentConfig(db: DatabaseSync, cfg: ExternalAgentConfig): void {
-  setSetting(db, 'external_agent_config', JSON.stringify(cfg));
+export function saveExternalAgentConfig(
+  db: DatabaseSync,
+  cfg: ExternalAgentConfig,
+  userId: number = DEFAULT_USER_ID,
+): void {
+  setUserSetting(db, userId, 'external_agent_config', JSON.stringify(cfg));
 }

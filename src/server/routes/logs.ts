@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { DateStrSchema, type LogSource } from '../../shared/types.js';
 import { createLogEntry, searchLogsData } from '../agentService.js';
 import type { AiJobQueue } from '../ai/queue.js';
-import { isBearerAuthenticated, isWebAuthenticated } from '../auth.js';
+import { getAuthUser, getAuthVia } from '../auth.js';
 import type { EventHub } from '../events.js';
 
 const VALID_STATUSES = new Set(['pending', 'processed', 'skipped', 'failed']);
@@ -11,13 +11,14 @@ const VALID_STATUSES = new Set(['pending', 'processed', 'skipped', 'failed']);
 export function createLogRoutes(
   db: DatabaseSync,
   queue: AiJobQueue,
-  env: NodeJS.ProcessEnv,
+  _env: NodeJS.ProcessEnv,
   tz?: string,
   events?: EventHub,
 ): Hono {
   const app = new Hono();
 
   app.post('/', async (c) => {
+    const user = getAuthUser(c);
     let body: { content?: unknown; source?: unknown } = {};
     try {
       body = (await c.req.json()) as { content?: unknown; source?: unknown };
@@ -36,7 +37,7 @@ export function createLogRoutes(
       return c.json({ error: '单条记录不能超过 10,000 字符' }, 400);
     }
 
-    const viaBearer = !isWebAuthenticated(c, db, env) && isBearerAuthenticated(c, db);
+    const viaBearer = getAuthVia(c) === 'bearer';
     const source: LogSource =
       body.source === 'agent'
         ? 'agent'
@@ -45,6 +46,7 @@ export function createLogRoutes(
           : 'web';
 
     const log = createLogEntry(db, queue, {
+      userId: user.id,
       content,
       source,
       tz,
@@ -55,6 +57,7 @@ export function createLogRoutes(
   });
 
   app.get('/', (c) => {
+    const user = getAuthUser(c);
     const rawLimit = Number.parseInt(c.req.query('limit') ?? '50', 10);
     const rawOffset = Number.parseInt(c.req.query('offset') ?? '0', 10);
     const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 200) : 50;
@@ -76,6 +79,7 @@ export function createLogRoutes(
 
     return c.json(
       searchLogsData(db, {
+        userId: user.id,
         q,
         from,
         to,

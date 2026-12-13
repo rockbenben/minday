@@ -54,7 +54,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 ## 配置 AI（二选一）
 
-**用内置模型**：右上角「设置」→ 选厂商 → 填 API Key →「测试连接」→ 保存。预置 30+ 家，DeepSeek、Google AI Studio、OpenAI、Claude、Kimi、Qwen、OpenRouter、Groq、Mistral 都在里面，也能手填任意兼容网关；每家各自记住自己的 Key、模型与思考档位，来回切换不会互相覆盖。
+**用内置模型**：管理员可在右上角「管理」→ 配置「系统统一 AI 接口」，普通用户默认直接共用（且不可见管理员密钥）；任意用户也可在「设置」里切换为「自定义 AI 接口」，自行选择 DeepSeek、Google AI Studio、OpenAI、Claude、Kimi、Qwen、OpenRouter、Groq、Mistral 等 30+ 预置厂商或手填兼容网关，每家各自记住自己的 Key、模型与思考档位。
 
 **交给外部 Agent（零额度）**：把 AI 模式切成 `external`，复制设置抽屉底部的「接入指令 / MCP 配置」丢给 Claude Code、Codex 或 OpenClaw。它们轮询 `/api/agent/jobs`，`pending_logs_count === 0` 时直接退出，几乎不耗额度。
 
@@ -64,8 +64,9 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `APP_PASSWORD` | — | **生产必填**（除非显式设置 `ALLOW_NO_AUTH=1`）。网页访问密码；本地开发留空只监听 `127.0.0.1` |
+| `APP_PASSWORD` | — | **生产必填**（除非显式设置 `ALLOW_NO_AUTH=1`）。默认管理员 `admin` 的初始化/登录密码；本地开发留空只监听 `127.0.0.1` |
 | `ALLOW_NO_AUTH` | `0` | 设为 `1` 允许生产环境不设 `APP_PASSWORD` 免密启动，仅建议可信内网或已有外层反向代理鉴权时开启 |
+| `ALLOW_REGISTRATION` | `0` | 设为 `1` 默认在登录页开放自助注册；也可由管理员在「管理端」随时开关 |
 | `TZ` | `Asia/Shanghai` | 简报、日期归档与相对日期推算用的时区 |
 | `PUID` / `PGID` | `1000` | 容器内应用运行的用户/组 ID；启动时自动对齐 `/app/data` 权限并降权运行（群晖常为 `1026`/`100`，Unraid 为 `99`/`100`） |
 | `TRUST_PROXY` | `1` | 反向代理后面保持 1；直接暴露在公网时设 0 |
@@ -81,7 +82,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 ## 限制与取舍
 
-- **单用户单密码**：一个 `APP_PASSWORD` 给所有人用，没有多账号与权限体系（内置登录防爆破限流与 HttpOnly 签名 Cookie）。
+- **轻量多用户与数据隔离**：使用 `APP_PASSWORD` 初始化默认管理员 `admin`（存量单用户数据自动归入 `admin`），支持管理员后台创建/停用/重置密码与可选开放自助注册；各用户的记录流、任务、记忆、简报、定时调度与 Bearer Token 完全隔离，管理端可配置系统统一 AI 接口，用户亦可按需切换自定义 AI。
 - **单实例**：数据是单文件 SQLite，不要把同一份 `app.db` 挂给多个容器同时写入。
 - **没有编辑表单**（故意的）：改任务只需再写一句话让 AI 调整，没有拖拽、标签和日期选择器。
 - **简报靠进程**：容器停了就不发，没有云端兜底；也没有原生 App，主屏 PWA 顶上。

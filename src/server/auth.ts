@@ -1,15 +1,86 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { getConnInfo } from '@hono/node-server/conninfo';
-import { getSetting } from './db.js';
+import type { AuthUser, UserRole } from '../shared/types.js';
+import { DEFAULT_USER_ID, getSetting } from './db.js';
+import {
+  constantTimeStringEqual,
+  hashPassword,
+  normalizeUsername,
+  validatePassword,
+  validateUsername,
+  verifyPassword,
+} from './password.js';
+
+export {
+  constantTimeStringEqual,
+  hashPassword,
+  normalizeUsername,
+  validatePassword,
+  validateUsername,
+  verifyPassword,
+};
 
 export const SESSION_COOKIE_NAME = 'ai_stream_session';
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
-export function isAuthRequired(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.APP_PASSWORD?.trim());
+export type AuthVia = 'cookie' | 'bearer' | 'no_auth';
+
+export type AppVariables = {
+  user: AuthUser;
+  authVia: AuthVia;
+};
+
+export interface DbUserRow {
+  id: number;
+  username: string;
+  display_name: string;
+  role: string;
+  password_hash: string;
+  api_token: string;
+  token_version: number;
+  disabled: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export function toAuthUser(row: Pick<DbUserRow, 'id' | 'username' | 'display_name' | 'role'>): AuthUser {
+  const role: UserRole = row.role === 'admin' ? 'admin' : 'user';
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name || row.username,
+    role,
+  };
+}
+
+export function getAuthUser(c: Context): AuthUser {
+  return (c as Context<{ Variables: AppVariables }>).get('user');
+}
+
+export function getAuthVia(c: Context): AuthVia {
+  return (c as Context<{ Variables: AppVariables }>).get('authVia');
+}
+
+export function isAuthRequired(
+  dbOrEnv?: DatabaseSync | NodeJS.ProcessEnv,
+  maybeEnv: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!dbOrEnv) {
+    return Boolean(maybeEnv.APP_PASSWORD?.trim());
+  }
+  if (typeof (dbOrEnv as DatabaseSync).prepare !== 'function') {
+    const env = dbOrEnv as NodeJS.ProcessEnv;
+    return Boolean(env.APP_PASSWORD?.trim());
+  }
+  const db = dbOrEnv as DatabaseSync;
+  if (maybeEnv.APP_PASSWORD?.trim()) return true;
+  const row = db
+    .prepare("SELECT 1 AS hit FROM users WHERE password_hash != '' LIMIT 1")
+    .get() as { hit: number } | undefined;
+  return Boolean(row?.hit);
 }
 
 export function assertProductionPassword(env: NodeJS.ProcessEnv = process.env): void {
@@ -26,17 +97,14 @@ export function assertProductionPassword(env: NodeJS.ProcessEnv = process.env): 
   }
 }
 
-function sha256(text: string): Buffer {
-  return createHash('sha256').update(text, 'utf8').digest();
-}
-
-export function constantTimeStringEqual(a: string, b: string): boolean {
-  return timingSafeEqual(sha256(a), sha256(b));
-}
-
-export function signSessionToken(secret: string, nowMs: number = Date.now()): string {
+export function signSessionToken(
+  secret: string,
+  userId: number = DEFAULT_USER_ID,
+  tokenVersion: number = 1,
+  nowMs: number = Date.now(),
+): string {
   const exp = Math.floor(nowMs / 1000) + SESSION_TTL_SECONDS;
-  const payload = `v1.${exp}`;
+  const payload = `v2.${userId}.${tokenVersion}.${exp}`;
   const sig = createHmac('sha256', secret).update(payload).digest('hex');
   return `${payload}.${sig}`;
 }
@@ -45,15 +113,29 @@ export function verifySessionToken(
   token: string | undefined,
   secret: string,
   nowMs: number = Date.now(),
-): boolean {
-  if (!token) return false;
+): { userId: number; tokenVersion: number } | null {
+  if (!token || !secret) return null;
   const parts = token.split('.');
-  if (parts.length !== 3 || parts[0] !== 'v1') return false;
-  const exp = Number(parts[1]);
-  if (!Number.isFinite(exp) || exp < Math.floor(nowMs / 1000)) return false;
-  const payload = `${parts[0]}.${parts[1]}`;
+  if (parts.length !== 5 || parts[0] !== 'v2') return null;
+  const userId = Number(parts[1]);
+  const tokenVersion = Number(parts[2]);
+  const exp = Number(parts[3]);
+  if (
+    !Number.isInteger(userId) ||
+    userId <= 0 ||
+    !Number.isInteger(tokenVersion) ||
+    tokenVersion < 1 ||
+    !Number.isFinite(exp) ||
+    exp < Math.floor(nowMs / 1000)
+  ) {
+    return null;
+  }
+  const payload = `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3]}`;
   const expectedSig = createHmac('sha256', secret).update(payload).digest('hex');
-  return constantTimeStringEqual(parts[2] ?? '', expectedSig);
+  if (!constantTimeStringEqual(parts[4] ?? '', expectedSig)) {
+    return null;
+  }
+  return { userId, tokenVersion };
 }
 
 export function isHttpsRequest(c: Context, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -71,9 +153,11 @@ export function isHttpsRequest(c: Context, env: NodeJS.ProcessEnv = process.env)
 export function issueSessionCookie(
   c: Context,
   secret: string,
+  userId: number = DEFAULT_USER_ID,
+  tokenVersion: number = 1,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
-  const token = signSessionToken(secret);
+  const token = signSessionToken(secret, userId, tokenVersion);
   setCookie(c, SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'Lax',
@@ -183,26 +267,70 @@ export function getCookieSecret(db: DatabaseSync, env: NodeJS.ProcessEnv = proce
   return env.COOKIE_SECRET?.trim() || getSetting(db, 'cookie_secret') || '';
 }
 
+export function resolveWebUser(
+  c: Context,
+  db: DatabaseSync,
+  env: NodeJS.ProcessEnv = process.env,
+): AuthUser | null {
+  if (!isAuthRequired(db, env)) {
+    const adminRow = db
+      .prepare('SELECT id, username, display_name, role, disabled FROM users WHERE id = ?')
+      .get(DEFAULT_USER_ID) as
+      | Pick<DbUserRow, 'id' | 'username' | 'display_name' | 'role' | 'disabled'>
+      | undefined;
+    if (!adminRow || adminRow.disabled !== 0) return null;
+    return toAuthUser(adminRow);
+  }
+
+  const cookie = getCookie(c, SESSION_COOKIE_NAME);
+  const secret = getCookieSecret(db, env);
+  const verified = verifySessionToken(cookie, secret);
+  if (!verified) return null;
+
+  const row = db
+    .prepare(
+      'SELECT id, username, display_name, role, token_version, disabled FROM users WHERE id = ?',
+    )
+    .get(verified.userId) as
+    | Pick<DbUserRow, 'id' | 'username' | 'display_name' | 'role' | 'token_version' | 'disabled'>
+    | undefined;
+  if (!row || row.disabled !== 0 || row.token_version !== verified.tokenVersion) {
+    return null;
+  }
+  return toAuthUser(row);
+}
+
+export function resolveBearerUser(c: Context, db: DatabaseSync): AuthUser | null {
+  const auth = c.req.header('authorization')?.trim();
+  if (!auth) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(auth);
+  if (!match) return null;
+  const token = match[1]!.trim();
+  if (!token) return null;
+
+  const row = db
+    .prepare(
+      'SELECT id, username, display_name, role, api_token, disabled FROM users WHERE api_token = ? AND disabled = 0',
+    )
+    .get(token) as
+    | Pick<DbUserRow, 'id' | 'username' | 'display_name' | 'role' | 'api_token' | 'disabled'>
+    | undefined;
+  if (!row || !constantTimeStringEqual(token, row.api_token)) {
+    return null;
+  }
+  return toAuthUser(row);
+}
+
 export function isWebAuthenticated(
   c: Context,
   db: DatabaseSync,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (!isAuthRequired(env)) return true;
-  const cookie = getCookie(c, SESSION_COOKIE_NAME);
-  const secret = getCookieSecret(db, env);
-  if (!secret) return false;
-  return verifySessionToken(cookie, secret);
+  return resolveWebUser(c, db, env) !== null;
 }
 
 export function isBearerAuthenticated(c: Context, db: DatabaseSync): boolean {
-  const auth = c.req.header('authorization')?.trim();
-  if (!auth) return false;
-  const match = /^Bearer\s+(.+)$/i.exec(auth);
-  if (!match) return false;
-  const expected = getSetting(db, 'api_token');
-  if (!expected) return false;
-  return constantTimeStringEqual(match[1]!.trim(), expected);
+  return resolveBearerUser(c, db) !== null;
 }
 
 export function createWebAuthMiddleware(
@@ -210,9 +338,15 @@ export function createWebAuthMiddleware(
   env: NodeJS.ProcessEnv = process.env,
 ): MiddlewareHandler {
   return async (c, next) => {
-    if (!isWebAuthenticated(c, db, env)) {
+    const user = resolveWebUser(c, db, env);
+    if (!user) {
       return c.json({ error: '未登录或会话已过期' }, 401);
     }
+    (c as Context<{ Variables: AppVariables }>).set('user', user);
+    (c as Context<{ Variables: AppVariables }>).set(
+      'authVia',
+      isAuthRequired(db, env) ? 'cookie' : 'no_auth',
+    );
     await next();
   };
 }
@@ -222,10 +356,33 @@ export function createCaptureAuthMiddleware(
   env: NodeJS.ProcessEnv = process.env,
 ): MiddlewareHandler {
   return async (c, next) => {
-    if (isWebAuthenticated(c, db, env) || isBearerAuthenticated(c, db)) {
+    const webUser = resolveWebUser(c, db, env);
+    if (webUser) {
+      (c as Context<{ Variables: AppVariables }>).set('user', webUser);
+      (c as Context<{ Variables: AppVariables }>).set(
+        'authVia',
+        isAuthRequired(db, env) ? 'cookie' : 'no_auth',
+      );
+      await next();
+      return;
+    }
+    const bearerUser = resolveBearerUser(c, db);
+    if (bearerUser) {
+      (c as Context<{ Variables: AppVariables }>).set('user', bearerUser);
+      (c as Context<{ Variables: AppVariables }>).set('authVia', 'bearer');
       await next();
       return;
     }
     return c.json({ error: '未登录且缺少有效的 Bearer Token' }, 401);
+  };
+}
+
+export function createAdminAuthMiddleware(): MiddlewareHandler {
+  return async (c, next) => {
+    const user = getAuthUser(c);
+    if (!user || user.role !== 'admin') {
+      return c.json({ error: '需要管理员权限' }, 403);
+    }
+    await next();
   };
 }

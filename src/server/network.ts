@@ -2,6 +2,7 @@ import { networkInterfaces } from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Context } from 'hono';
 import { readExternalAgentConfig } from './ai/settings.js';
+import { DEFAULT_USER_ID } from './db.js';
 
 function lanPriority(ip: string): number {
   if (ip.startsWith('192.168.')) return 0;
@@ -81,8 +82,9 @@ export function resolvePublicBaseUrl(
   db: DatabaseSync,
   env: NodeJS.ProcessEnv = process.env,
   requestOrigin?: string,
+  userId: number = DEFAULT_USER_ID,
 ): string {
-  const configured = readExternalAgentConfig(db).publicUrl.trim().replace(/\/+$/, '');
+  const configured = readExternalAgentConfig(db, userId).publicUrl.trim().replace(/\/+$/, '');
   if (configured) return configured;
   const envPublic = env.PUBLIC_URL?.trim().replace(/\/+$/, '');
   if (envPublic) return envPublic;

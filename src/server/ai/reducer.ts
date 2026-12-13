@@ -9,10 +9,11 @@ import {
   type StepInput,
 } from '../../shared/types.js';
 import {
+  DEFAULT_USER_ID,
   MAX_ACTIVE_MEMORIES,
   allocateTaskId,
   inTransaction,
-  setSetting,
+  setUserSetting,
   wakeExpiredSnoozedTasks,
 } from '../db.js';
 import {
@@ -72,6 +73,7 @@ export type LlmCaller = (
 ) => Promise<string>;
 
 export interface ReducerOptions extends CallLlmOptions {
+  userId?: number;
   tz?: string;
   llmCaller?: LlmCaller;
   onStart?: () => void;
@@ -89,26 +91,27 @@ export async function runReducerBatch(
   db: DatabaseSync,
   opts: ReducerOptions = {},
 ): Promise<ReducerResult> {
-  if (readAiMode(db) === 'external') {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
+  if (readAiMode(db, userId) === 'external') {
     return { skipped: true, processed: 0, failed: 0 };
   }
-  const endpoint = getActiveAiEndpoint(db);
+  const endpoint = getActiveAiEndpoint(db, userId);
   if (configProblem(endpoint)) {
     return { skipped: true, processed: 0, failed: 0 };
   }
 
   const timeCtx = getTimeContext(opts.tz);
-  wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
+  wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso, userId);
 
   const pendingLogs = db
     .prepare(
       `SELECT id, content, source, created_at
        FROM raw_logs
-       WHERE process_status = 'pending'
+       WHERE user_id = ? AND process_status = 'pending'
        ORDER BY id ASC
        LIMIT 20`,
     )
-    .all() as unknown as PendingLogRow[];
+    .all(userId) as unknown as PendingLogRow[];
 
   if (pendingLogs.length === 0) {
     return { skipped: false, processed: 0, failed: 0 };
@@ -120,10 +123,10 @@ export async function runReducerBatch(
     .prepare(
       `SELECT id, title, context, category, analysis, steps_json, status, due_date, snooze_until, mention_count, is_focus, parent_task_id
        FROM tasks
-       WHERE status IN ('active', 'snoozed')
+       WHERE user_id = ? AND status IN ('active', 'snoozed')
        ORDER BY is_focus DESC, updated_at DESC`,
     )
-    .all() as unknown as TaskContextRow[];
+    .all(userId) as unknown as TaskContextRow[];
 
   const openTaskPayload = openTasks.map((t) => {
     const trimmed = t.context.trim();
@@ -156,11 +159,11 @@ export async function runReducerBatch(
     .prepare(
       `SELECT id, title, status, updated_at
        FROM tasks
-       WHERE status IN ('done', 'dropped')
+       WHERE user_id = ? AND status IN ('done', 'dropped')
        ORDER BY updated_at DESC
        LIMIT 16`,
     )
-    .all() as unknown as RecentClosedTaskRow[];
+    .all(userId) as unknown as RecentClosedTaskRow[];
   const recentClosed = recentClosedRaw
     .filter((t) => {
       const ms = Date.parse(t.updated_at);
@@ -173,11 +176,11 @@ export async function runReducerBatch(
     .prepare(
       `SELECT id, content
        FROM memory_notes
-       WHERE active = 1
+       WHERE user_id = ? AND active = 1
        ORDER BY id DESC
        LIMIT ?`,
     )
-    .all(MAX_ACTIVE_MEMORIES) as unknown as MemoryRow[];
+    .all(userId, MAX_ACTIVE_MEMORIES) as unknown as MemoryRow[];
 
   const anchors = buildLogTimeAnchors(pendingLogs, timeCtx.tz);
   const anchorById = new Map(anchors.map((a) => [a.id, a]));
@@ -219,10 +222,10 @@ export async function runReducerBatch(
         `UPDATE raw_logs
          SET process_status = 'failed',
              error_detail = ?
-         WHERE id = ?`,
+         WHERE id = ? AND user_id = ?`,
       );
       for (const log of pendingLogs) {
-        stmt.run(errMsg.slice(0, 500), log.id);
+        stmt.run(errMsg.slice(0, 500), log.id, userId);
       }
     });
     return {
@@ -233,11 +236,13 @@ export async function runReducerBatch(
     };
   }
 
-  applyReducerResult(db, pendingLogs, validated, timeCtx.iso);
+  applyReducerResult(db, pendingLogs, validated, timeCtx.iso, { userId });
 
   const remainRow = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
-    .get() as { cnt: number } | undefined;
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status = 'pending'`,
+    )
+    .get(userId) as { cnt: number } | undefined;
   if ((remainRow?.cnt ?? 0) > 0 && opts.onMorePending) {
     opts.onMorePending();
   }
@@ -500,8 +505,9 @@ export function applyReducerResult(
   pendingLogs: PendingLogRow[],
   result: ReducerResponse | AgentPatchPayload,
   nowIso: string,
-  opts: { allowDirectAgentOps?: boolean } = {},
+  opts: { allowDirectAgentOps?: boolean; userId?: number } = {},
 ): ApplyReducerOutcome {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const batchLogIds = new Set(pendingLogs.map((l) => l.id));
   const auditLogsToSummarize: number[] = [];
   const summaryMap = new Map<number, string[]>();
@@ -520,10 +526,10 @@ export function applyReducerResult(
 
   inTransaction(db, () => {
     const insertAgentAuditLog = db.prepare(
-      `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-       VALUES (?, 'agent', 'processed', NULL, NULL, ?)`,
+      `INSERT INTO raw_logs (user_id, content, source, process_status, ai_summary, error_detail, created_at)
+       VALUES (?, ?, 'agent', 'processed', NULL, NULL, ?)`,
     );
-    const findParentStmt = db.prepare('SELECT id FROM tasks WHERE id = ?');
+    const findParentStmt = db.prepare('SELECT id FROM tasks WHERE id = ? AND user_id = ?');
 
     for (let opIndex = 0; opIndex < effectiveOps.length; opIndex++) {
       const op = effectiveOps[opIndex]!;
@@ -544,7 +550,7 @@ export function applyReducerResult(
 
       const materializeSourceLogId = (): number => {
         if (op.source_log_id !== undefined) return op.source_log_id;
-        const auditRes = insertAgentAuditLog.run(describeDirectAgentOp(op), nowIso);
+        const auditRes = insertAgentAuditLog.run(userId, describeDirectAgentOp(op), nowIso);
         const id = Number(auditRes.lastInsertRowid);
         auditLogsToSummarize.push(id);
         return id;
@@ -554,7 +560,7 @@ export function applyReducerResult(
         const sourceLogId = materializeSourceLogId();
         let validParentId: string | null = null;
         if (op.parent_task_id) {
-          if (findParentStmt.get(op.parent_task_id)) {
+          if (findParentStmt.get(op.parent_task_id, userId)) {
             validParentId = op.parent_task_id;
           } else {
             const msg = `跳过不存在的 parent_task_id=${op.parent_task_id}`;
@@ -568,13 +574,14 @@ export function applyReducerResult(
         const steps = normalizeStepInputs(op.steps ?? []);
         db.prepare(
           `INSERT INTO tasks (
-            id, title, context, category, analysis, steps_json,
+            id, user_id, title, context, category, analysis, steps_json,
             status, due_date, snooze_until,
             mention_count, is_focus, zombie_reason, parent_task_id, source_log_id,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, 1, 0, NULL, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, 1, 0, NULL, ?, ?, ?, ?)`,
         ).run(
           id,
+          userId,
           op.title,
           op.context ?? '',
           category,
@@ -602,20 +609,21 @@ export function applyReducerResult(
       if (op.op === 'add_memory') {
         const sourceLogId = materializeSourceLogId();
         db.prepare(
-          `INSERT INTO memory_notes (content, source_log_id, active, created_at)
-           VALUES (?, ?, 1, ?)`,
-        ).run(op.content, sourceLogId, nowIso);
+          `INSERT INTO memory_notes (user_id, content, source_log_id, active, created_at)
+           VALUES (?, ?, ?, 1, ?)`,
+        ).run(userId, op.content, sourceLogId, nowIso);
         // 滑动窗口保留最近 MAX_ACTIVE_MEMORIES 条有效记忆
         db.prepare(
           `UPDATE memory_notes
            SET active = 0
-           WHERE id IN (
-             SELECT id FROM memory_notes
-             WHERE active = 1
-             ORDER BY id DESC
-             LIMIT -1 OFFSET ?
-           )`,
-        ).run(MAX_ACTIVE_MEMORIES);
+           WHERE user_id = ?
+             AND id IN (
+               SELECT id FROM memory_notes
+               WHERE user_id = ? AND active = 1
+               ORDER BY id DESC
+               LIMIT -1 OFFSET ?
+             )`,
+        ).run(userId, userId, MAX_ACTIVE_MEMORIES);
         const preview = op.content.length > 60 ? `${op.content.slice(0, 60)}…` : op.content;
         addSummary(sourceLogId, `沉淀记忆：${preview}`);
         appliedOps++;
@@ -624,8 +632,8 @@ export function applyReducerResult(
 
       if (op.op === 'archive_memory') {
         const row = db
-          .prepare('SELECT id FROM memory_notes WHERE id = ?')
-          .get(op.memory_id) as { id: number } | undefined;
+          .prepare('SELECT id FROM memory_notes WHERE id = ? AND user_id = ?')
+          .get(op.memory_id, userId) as { id: number } | undefined;
         if (!row) {
           const msg = `跳过不存在的 memory_id=${op.memory_id}`;
           console.warn(`[reducer] ${msg}`);
@@ -633,7 +641,10 @@ export function applyReducerResult(
           continue;
         }
         const sourceLogId = materializeSourceLogId();
-        db.prepare('UPDATE memory_notes SET active = 0 WHERE id = ?').run(op.memory_id);
+        db.prepare('UPDATE memory_notes SET active = 0 WHERE id = ? AND user_id = ?').run(
+          op.memory_id,
+          userId,
+        );
         addSummary(sourceLogId, '归档记忆');
         appliedOps++;
         continue;
@@ -652,9 +663,9 @@ export function applyReducerResult(
       // 操作现有任务：update / complete / drop / snooze
       const existing = db
         .prepare(
-          'SELECT id, title, context, category, analysis, steps_json, status, due_date, snooze_until, mention_count, zombie_reason, parent_task_id FROM tasks WHERE id = ?',
+          'SELECT id, title, context, category, analysis, steps_json, status, due_date, snooze_until, mention_count, zombie_reason, parent_task_id FROM tasks WHERE id = ? AND user_id = ?',
         )
-        .get(op.task_id) as
+        .get(op.task_id, userId) as
         | {
             id: string;
             title: string;
@@ -716,7 +727,7 @@ export function applyReducerResult(
             const msg = `跳过自引用 parent_task_id=${op.parent_task_id}`;
             console.warn(`[reducer] ${msg}`);
             warnings.push(msg);
-          } else if (findParentStmt.get(op.parent_task_id)) {
+          } else if (findParentStmt.get(op.parent_task_id, userId)) {
             nextParentId = op.parent_task_id;
           } else {
             const msg = `跳过不存在的 parent_task_id=${op.parent_task_id}`;
@@ -739,7 +750,7 @@ export function applyReducerResult(
                zombie_reason = ?,
                parent_task_id = ?,
                updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND user_id = ?`,
         ).run(
           nextTitle,
           nextContext,
@@ -754,6 +765,7 @@ export function applyReducerResult(
           nextParentId,
           nowIso,
           existing.id,
+          userId,
         );
         addSummary(
           sourceLogId,
@@ -770,8 +782,8 @@ export function applyReducerResult(
                is_focus = 0,
                zombie_reason = NULL,
                updated_at = ?
-           WHERE id = ?`,
-        ).run(nowIso, existing.id);
+           WHERE id = ? AND user_id = ?`,
+        ).run(nowIso, existing.id, userId);
         addSummary(sourceLogId, `完成：${existing.title}`);
         appliedOps++;
         continue;
@@ -784,8 +796,8 @@ export function applyReducerResult(
                is_focus = 0,
                zombie_reason = NULL,
                updated_at = ?
-           WHERE id = ?`,
-        ).run(nowIso, existing.id);
+           WHERE id = ? AND user_id = ?`,
+        ).run(nowIso, existing.id, userId);
         addSummary(sourceLogId, `放弃：${existing.title}`);
         appliedOps++;
         continue;
@@ -799,8 +811,8 @@ export function applyReducerResult(
                is_focus = 0,
                zombie_reason = NULL,
                updated_at = ?
-           WHERE id = ?`,
-        ).run(op.snooze_until, nowIso, existing.id);
+           WHERE id = ? AND user_id = ?`,
+        ).run(op.snooze_until, nowIso, existing.id, userId);
         addSummary(sourceLogId, `推迟至 ${op.snooze_until}：${existing.title}`);
         appliedOps++;
       }
@@ -808,21 +820,23 @@ export function applyReducerResult(
 
     if (result.daily_focus_ids !== undefined) {
       if (result.daily_focus_ids.length === 0) {
-        db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
+        db.prepare('UPDATE tasks SET is_focus = 0 WHERE user_id = ? AND is_focus = 1').run(userId);
         if (createdFocusIds.length > 0) {
-          const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
+          const markStmt = db.prepare(
+            'UPDATE tasks SET is_focus = 1 WHERE id = ? AND user_id = ?',
+          );
           for (const id of createdFocusIds.slice(0, 3)) {
-            markStmt.run(id);
+            markStmt.run(id, userId);
           }
         }
       } else {
         const candidateIds = [...new Set(result.daily_focus_ids)].slice(0, 3);
         const validIds: string[] = [];
         const checkStmt = db.prepare(
-          `SELECT id FROM tasks WHERE id = ? AND status = 'active'`,
+          `SELECT id FROM tasks WHERE id = ? AND user_id = ? AND status = 'active'`,
         );
         for (const id of candidateIds) {
-          if (checkStmt.get(id)) {
+          if (checkStmt.get(id, userId)) {
             validIds.push(id);
           } else {
             warnings.push(`daily_focus_ids 中 ${id} 不存在或非活跃状态，已忽略`);
@@ -830,10 +844,14 @@ export function applyReducerResult(
         }
         const nextFocusIds = [...new Set([...validIds, ...createdFocusIds])].slice(0, 3);
         if (nextFocusIds.length > 0) {
-          db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
-          const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
+          db.prepare('UPDATE tasks SET is_focus = 0 WHERE user_id = ? AND is_focus = 1').run(
+            userId,
+          );
+          const markStmt = db.prepare(
+            'UPDATE tasks SET is_focus = 1 WHERE id = ? AND user_id = ?',
+          );
           for (const id of nextFocusIds) {
-            markStmt.run(id);
+            markStmt.run(id, userId);
           }
         }
       }
@@ -841,26 +859,26 @@ export function applyReducerResult(
       const existingFocus = db
         .prepare(
           `SELECT id FROM tasks
-           WHERE status = 'active' AND is_focus = 1
+           WHERE user_id = ? AND status = 'active' AND is_focus = 1
            ORDER BY due_date IS NULL ASC, due_date ASC, updated_at DESC`,
         )
-        .all() as Array<{ id: string }>;
+        .all(userId) as Array<{ id: string }>;
       const nextFocusIds = [
         ...new Set([...createdFocusIds, ...existingFocus.map((r) => r.id)]),
       ].slice(0, 3);
-      db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
-      const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
+      db.prepare('UPDATE tasks SET is_focus = 0 WHERE user_id = ? AND is_focus = 1').run(userId);
+      const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ? AND user_id = ?');
       for (const id of nextFocusIds) {
-        markStmt.run(id);
+        markStmt.run(id, userId);
       }
     }
 
     if (result.daily_brief !== undefined && result.daily_brief.trim() !== '') {
-      setSetting(db, 'daily_brief', result.daily_brief.trim());
-      setSetting(db, 'daily_brief_at', nowIso);
+      setUserSetting(db, userId, 'daily_brief', result.daily_brief.trim());
+      setUserSetting(db, userId, 'daily_brief_at', nowIso);
     } else if (result.daily_brief === '') {
-      setSetting(db, 'daily_brief', '');
-      setSetting(db, 'daily_brief_at', '');
+      setUserSetting(db, userId, 'daily_brief', '');
+      setUserSetting(db, userId, 'daily_brief_at', '');
     }
 
     const markLogStmt = db.prepare(
@@ -868,17 +886,17 @@ export function applyReducerResult(
        SET process_status = 'processed',
            ai_summary = ?,
            error_detail = NULL
-       WHERE id = ?`,
+       WHERE id = ? AND user_id = ?`,
     );
     for (const log of pendingLogs) {
       const entries = summaryMap.get(log.id);
       const summary = entries && entries.length > 0 ? entries.join('；') : '纯记录归档';
-      markLogStmt.run(summary, log.id);
+      markLogStmt.run(summary, log.id, userId);
     }
     for (const auditId of auditLogsToSummarize) {
       const entries = summaryMap.get(auditId);
       const summary = entries && entries.length > 0 ? entries.join('；') : 'Agent 直接操作';
-      markLogStmt.run(summary, auditId);
+      markLogStmt.run(summary, auditId, userId);
     }
   });
 

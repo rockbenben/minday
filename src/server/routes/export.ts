@@ -9,7 +9,8 @@ import type {
   TaskItem,
   TaskStatus,
 } from '../../shared/types.js';
-import { getSetting } from '../db.js';
+import { getAuthUser } from '../auth.js';
+import { getUserSetting } from '../db.js';
 import { TASK_SELECT_SQL, hydrateTaskRow } from '../taskUtils.js';
 import { getTimeContext } from '../time.js';
 
@@ -148,47 +149,51 @@ export function createExportRoutes(db: DatabaseSync, tz?: string): Hono {
   const app = new Hono();
 
   app.get('/', (c) => {
+    const user = getAuthUser(c);
     const format = (c.req.query('format') ?? 'markdown').trim().toLowerCase();
     if (format !== 'json' && format !== 'markdown') {
       return c.json({ error: '导出格式仅支持 markdown 或 json' }, 400);
     }
 
     const timeCtx = getTimeContext(tz);
-    const dailyBrief = getSetting(db, 'daily_brief') ?? '';
-    const dailyBriefAt = getSetting(db, 'daily_brief_at') || null;
+    const dailyBrief = getUserSetting(db, user.id, 'daily_brief') ?? '';
+    const dailyBriefAt = getUserSetting(db, user.id, 'daily_brief_at') || null;
 
     const taskRows = db
       .prepare(
         `${TASK_SELECT_SQL}
+         WHERE t.user_id = ?
          ORDER BY t.status ASC, t.updated_at DESC`,
       )
-      .all() as Array<Record<string, unknown>>;
+      .all(user.id) as Array<Record<string, unknown>>;
     const tasks = taskRows.map(hydrateTaskRow);
 
     const memories = db
       .prepare(
         `SELECT id, content, source_log_id, active, created_at
          FROM memory_notes
+         WHERE user_id = ?
          ORDER BY id DESC`,
       )
-      .all() as unknown as MemoryItem[];
+      .all(user.id) as unknown as MemoryItem[];
 
     const reviews = db
       .prepare(
         `SELECT id, review_type, content, read_at, pushed, created_at
          FROM reviews
-         WHERE content != 'SILENT'
+         WHERE user_id = ? AND content != 'SILENT'
          ORDER BY id DESC`,
       )
-      .all() as unknown as ReviewItem[];
+      .all(user.id) as unknown as ReviewItem[];
 
     const rawLogs = db
       .prepare(
         `SELECT id, content, source, process_status, ai_summary, error_detail, created_at
          FROM raw_logs
+         WHERE user_id = ?
          ORDER BY id DESC`,
       )
-      .all() as unknown as RawLogItem[];
+      .all(user.id) as unknown as RawLogItem[];
 
     const payload = {
       exported_at: timeCtx.iso,

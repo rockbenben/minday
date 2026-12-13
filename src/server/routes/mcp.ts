@@ -29,6 +29,7 @@ import {
 } from '../agentService.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import { readAiMode } from '../ai/settings.js';
+import { getAuthUser } from '../auth.js';
 import type { CronManager } from '../cron.js';
 import { MAX_ACTIVE_MEMORIES, setMemoryActive } from '../db.js';
 import type { EventHub } from '../events.js';
@@ -318,7 +319,8 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'minday_get_settings',
-    description: 'Read non-secret minday settings (aiMode, cron expressions, publicUrl, aiConfigured, tz).',
+    description:
+      'Read non-secret minday settings (aiMode, aiConfigSource, cron expressions, publicUrl, aiConfigured, tz).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -379,6 +381,7 @@ export function createMcpRoutes(
   const app = new Hono();
 
   const handleCallTool = async (
+    userId: number,
     name: string,
     args: Record<string, unknown>,
     reqOrigin: string | undefined,
@@ -389,24 +392,24 @@ export function createMcpRoutes(
       (typeof args.agent_name === 'string' && args.agent_name.trim()) ||
       headerAgentName ||
       'mcp-client';
-    touchAgentSeen(db, timeCtx.iso, agentName);
+    touchAgentSeen(db, timeCtx.iso, agentName, userId);
 
     switch (name) {
       case 'minday_get_guide': {
-        const baseUrl = resolvePublicBaseUrl(db, env, reqOrigin);
+        const baseUrl = resolvePublicBaseUrl(db, env, reqOrigin, userId);
         return toolOk(buildAgentGuideMarkdown(baseUrl));
       }
 
       case 'minday_get_jobs': {
         const pendingRow = db
           .prepare(
-            `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+            `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
           )
-          .get() as { cnt: number } | undefined;
+          .get(userId) as { cnt: number } | undefined;
         return toolOk({
-          ai_mode: readAiMode(db),
+          ai_mode: readAiMode(db, userId),
           pending_logs_count: Number(pendingRow?.cnt ?? 0),
-          jobs: listOpenAgentJobs(db, timeCtx.iso),
+          jobs: listOpenAgentJobs(db, timeCtx.iso, userId),
           time: { tz: timeCtx.tz, today: timeCtx.date, iso: timeCtx.iso },
         });
       }
@@ -415,7 +418,7 @@ export function createMcpRoutes(
         const jobId = Number(args.job_id);
         if (!Number.isInteger(jobId)) return toolErr('job_id 必须是整数');
         const leaseSec = typeof args.lease_seconds === 'number' ? args.lease_seconds : 300;
-        const claimed = claimAgentJob(db, jobId, agentName, leaseSec, timeCtx.iso);
+        const claimed = claimAgentJob(db, jobId, agentName, leaseSec, timeCtx.iso, userId);
         if (!claimed.ok) {
           return toolErr(
             claimed.reason === 'not_found'
@@ -423,18 +426,18 @@ export function createMcpRoutes(
               : `作业 #${jobId} 已被占用或已完成`,
           );
         }
-        opts.events?.emit('jobs', { jobId });
-        opts.events?.emit('dashboard');
+        opts.events?.emit(userId, 'jobs', { jobId });
+        opts.events?.emit(userId, 'dashboard');
         return toolOk({ ok: true, job: claimed.job });
       }
 
       case 'minday_complete_job': {
         const jobId = Number(args.job_id);
         if (!Number.isInteger(jobId)) return toolErr('job_id 必须是整数');
-        const job = completeAgentJob(db, jobId, timeCtx.iso);
+        const job = completeAgentJob(db, jobId, timeCtx.iso, userId);
         if (!job) return toolErr(`作业 #${jobId} 不存在`);
-        opts.events?.emit('jobs', { jobId });
-        opts.events?.emit('dashboard');
+        opts.events?.emit(userId, 'jobs', { jobId });
+        opts.events?.emit(userId, 'dashboard');
         return toolOk({ ok: true, job });
       }
 
@@ -445,10 +448,10 @@ export function createMcpRoutes(
           typeof args.error_detail === 'string' && args.error_detail.trim()
             ? args.error_detail.trim()
             : '外部 Agent 处理失败';
-        const job = failAgentJob(db, jobId, detail, timeCtx.iso);
+        const job = failAgentJob(db, jobId, detail, timeCtx.iso, userId);
         if (!job) return toolErr(`作业 #${jobId} 不存在`);
-        opts.events?.emit('jobs', { jobId });
-        opts.events?.emit('dashboard');
+        opts.events?.emit(userId, 'jobs', { jobId });
+        opts.events?.emit(userId, 'dashboard');
         return toolOk({ ok: true, job });
       }
 
@@ -465,6 +468,7 @@ export function createMcpRoutes(
         const includeArchived = Boolean(args.include_archived);
         return toolOk(
           getAgentContextData(db, {
+            userId,
             tz: opts.tz,
             from: from || undefined,
             to: to || undefined,
@@ -479,6 +483,7 @@ export function createMcpRoutes(
         if (!content) return toolErr('content 不能为空');
         if (content.length > 10_000) return toolErr('单条记录不能超过 10,000 字符');
         const log = createLogEntry(db, queue, {
+          userId,
           content,
           source: 'agent',
           tz: opts.tz,
@@ -497,6 +502,7 @@ export function createMcpRoutes(
           return toolErr('to 必须是 YYYY-MM-DD 格式');
         }
         const res = searchLogsData(db, {
+          userId,
           q: typeof args.q === 'string' ? args.q : undefined,
           from,
           to,
@@ -516,6 +522,7 @@ export function createMcpRoutes(
           return toolErr(`Patch 校验失败：${detail}`);
         }
         const res = await applyAgentPatch(db, queue, parsed.data, {
+          userId,
           tz: opts.tz,
           events: opts.events,
           agentName,
@@ -532,6 +539,7 @@ export function createMcpRoutes(
           return toolErr(`Review 校验失败：${detail}`);
         }
         const res = await publishAgentReview(db, queue, parsed.data, {
+          userId,
           tz: opts.tz,
           fetchFn: opts.fetchFn,
           events: opts.events,
@@ -551,6 +559,7 @@ export function createMcpRoutes(
         const actionParsed = TaskActionSchema.safeParse(args.action);
         if (!actionParsed.success) return toolErr('不支持的任务动作');
         const res = executeTaskAction(db, taskId, actionParsed.data, {
+          userId,
           tz: opts.tz,
           events: opts.events,
         });
@@ -570,6 +579,7 @@ export function createMcpRoutes(
           return toolErr('无效的步骤操作参数');
         }
         const res = executeTaskStepAction(db, taskId, stepParsed.data, {
+          userId,
           tz: opts.tz,
           events: opts.events,
         });
@@ -581,11 +591,13 @@ export function createMcpRoutes(
         const reviewId = Number(args.review_id);
         if (!Number.isInteger(reviewId)) return toolErr('review_id 必须是整数');
         const info = db
-          .prepare('UPDATE reviews SET read_at = COALESCE(read_at, ?) WHERE id = ?')
-          .run(timeCtx.iso, reviewId);
+          .prepare(
+            'UPDATE reviews SET read_at = COALESCE(read_at, ?) WHERE id = ? AND user_id = ?',
+          )
+          .run(timeCtx.iso, reviewId, userId);
         if (Number(info.changes ?? 0) === 0) return toolErr(`简报 #${reviewId} 不存在`);
-        opts.events?.emit('reviews');
-        opts.events?.emit('dashboard');
+        opts.events?.emit(userId, 'reviews');
+        opts.events?.emit(userId, 'dashboard');
         return toolOk({ ok: true });
       }
 
@@ -596,11 +608,11 @@ export function createMcpRoutes(
           .prepare(
             `SELECT id, review_type, content, read_at, pushed, created_at
              FROM reviews
-             WHERE content != 'SILENT'
+             WHERE user_id = ? AND content != 'SILENT'
              ORDER BY id DESC
              LIMIT ?`,
           )
-          .all(limit) as Array<Record<string, unknown>>;
+          .all(userId, limit) as Array<Record<string, unknown>>;
         return toolOk({ reviews: rows.map((r) => ({ ...r })) });
       }
 
@@ -610,11 +622,11 @@ export function createMcpRoutes(
           .prepare(
             `SELECT id, content, source_log_id, active, created_at
              FROM memory_notes
-             ${includeArchived ? '' : 'WHERE active = 1'}
+             WHERE user_id = ?${includeArchived ? '' : ' AND active = 1'}
              ORDER BY id DESC
              LIMIT 50`,
           )
-          .all() as Array<Record<string, unknown>>;
+          .all(userId) as Array<Record<string, unknown>>;
         return toolOk({ memories: rows.map((r) => ({ ...r })) });
       }
 
@@ -627,19 +639,19 @@ export function createMcpRoutes(
           return toolErr('action 必须是 archive 或 restore');
         }
         const nextActive: 0 | 1 = args.action === 'restore' ? 1 : 0;
-        const result = setMemoryActive(db, memoryId, nextActive);
+        const result = setMemoryActive(db, memoryId, nextActive, userId);
         if (!result.ok) {
           if (result.reason === 'limit_reached') {
             return toolErr(`已有 ${MAX_ACTIVE_MEMORIES} 条生效记忆，请先归档一条后再恢复`);
           }
           return toolErr(`记忆 #${memoryId} 不存在`);
         }
-        opts.events?.emit('dashboard');
+        opts.events?.emit(userId, 'dashboard');
         return toolOk({ ok: true, memory_id: memoryId, active: nextActive });
       }
 
       case 'minday_get_settings': {
-        return toolOk(getSafeAgentSettings(db, env, opts.tz));
+        return toolOk(getSafeAgentSettings(db, env, opts.tz, userId));
       }
 
       case 'minday_update_settings': {
@@ -658,7 +670,7 @@ export function createMcpRoutes(
             env,
             opts.tz,
             parsed.data,
-            { events: opts.events, agentName },
+            { userId, events: opts.events, agentName },
           );
           return toolOk({ ok: true, ...updated });
         } catch (err) {
@@ -672,6 +684,7 @@ export function createMcpRoutes(
   };
 
   const handleSingleRpc = async (
+    userId: number,
     req: JsonRpcRequest,
     reqOrigin: string | undefined,
     headerAgentName?: string,
@@ -725,7 +738,7 @@ export function createMcpRoutes(
       if (!toolName) {
         return jsonRpcError(id, -32602, 'Missing tool name');
       }
-      const res = await handleCallTool(toolName, toolArgs, reqOrigin, headerAgentName);
+      const res = await handleCallTool(userId, toolName, toolArgs, reqOrigin, headerAgentName);
       if (!res) {
         return jsonRpcError(id, -32601, `Unknown tool: ${toolName}`);
       }
@@ -751,6 +764,7 @@ export function createMcpRoutes(
   });
 
   app.post('/', async (c) => {
+    const user = getAuthUser(c);
     let payload: unknown;
     try {
       payload = await c.req.json();
@@ -771,7 +785,12 @@ export function createMcpRoutes(
           responses.push(jsonRpcError(null, -32600, 'Invalid Request'));
           continue;
         }
-        const r = await handleSingleRpc(item as JsonRpcRequest, reqOrigin, headerAgentName);
+        const r = await handleSingleRpc(
+          user.id,
+          item as JsonRpcRequest,
+          reqOrigin,
+          headerAgentName,
+        );
         if (r) responses.push(r);
       }
       if (responses.length === 0) {
@@ -784,7 +803,12 @@ export function createMcpRoutes(
       return c.json(jsonRpcError(null, -32600, 'Invalid Request'), 400);
     }
 
-    const resp = await handleSingleRpc(payload as JsonRpcRequest, reqOrigin, headerAgentName);
+    const resp = await handleSingleRpc(
+      user.id,
+      payload as JsonRpcRequest,
+      reqOrigin,
+      headerAgentName,
+    );
     if (!resp) {
       return c.body(null, 202);
     }

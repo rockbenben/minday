@@ -1,6 +1,11 @@
 import type {
+  AdminSettingsResponse,
+  AdminSettingsUpdatePayload,
+  AdminUserItem,
   AgentJobItem,
   AiEndpoint,
+  AuthMeResponse,
+  AuthUser,
   DashboardResponse,
   ExternalAgentConfig,
   MemoryItem,
@@ -13,6 +18,7 @@ import type {
   TaskAction,
   TaskItem,
   TaskStepActionPayload,
+  UserRole,
 } from '../shared/types.js';
 
 export class ApiError extends Error {
@@ -29,6 +35,8 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
 }
 
+const AUTH_PUBLIC_PATHS = new Set(['/api/auth/login', '/api/auth/register', '/api/auth/me']);
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'same-origin',
@@ -39,7 +47,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
 
-  if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/me') {
+  if (res.status === 401 && !AUTH_PUBLIC_PATHS.has(path)) {
     unauthorizedHandler?.();
   }
 
@@ -65,13 +73,66 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getMe: () => request<{ authenticated: boolean; authRequired: boolean }>('/api/auth/me'),
-  login: (password: string) =>
-    request<{ ok: boolean }>('/api/auth/login', {
+  getMe: () => request<AuthMeResponse>('/api/auth/me'),
+  login: (password: string, username?: string) =>
+    request<{ ok: boolean; authRequired?: boolean; user: AuthUser | null }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({
+        ...(username?.trim() ? { username: username.trim() } : {}),
+        password,
+      }),
+    }),
+  register: (payload: { username: string; displayName?: string; password: string }) =>
+    request<{ ok: boolean; user: AuthUser }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (payload: { currentPassword?: string; newPassword: string }) =>
+    request<{ ok: boolean; authRequired: boolean }>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getAdminSettings: () => request<AdminSettingsResponse>('/api/admin/settings'),
+  updateAdminSettings: (payload: AdminSettingsUpdatePayload) =>
+    request<AdminSettingsResponse>('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testAdminAi: (providerId: string, endpoint: AiEndpoint) =>
+    request<{ ok: boolean; reply?: string; error?: string }>('/api/admin/ai/test', {
+      method: 'POST',
+      body: JSON.stringify({ providerId, endpoint }),
+    }),
+  getAdminUsers: () => request<{ users: AdminUserItem[] }>('/api/admin/users'),
+  createAdminUser: (payload: {
+    username: string;
+    displayName?: string;
+    password: string;
+    role?: UserRole;
+  }) =>
+    request<{ user: AdminUserItem }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateAdminUser: (
+    id: number,
+    payload: {
+      displayName?: string;
+      role?: UserRole;
+      disabled?: boolean;
+      password?: string;
+    },
+  ) =>
+    request<{ user: AdminUserItem }>(`/api/admin/users/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteAdminUser: (id: number) =>
+    request<{ ok: boolean }>(`/api/admin/users/${id}`, {
+      method: 'DELETE',
+    }),
 
   getDashboard: () => request<DashboardResponse>('/api/dashboard'),
 

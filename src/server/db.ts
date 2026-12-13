@@ -8,8 +8,23 @@ import {
   reconcileThinking,
 } from '../shared/aiCatalog.js';
 import type { AiConfigStore, ExternalAgentConfig, PushConfig } from '../shared/types.js';
+import { hashPassword, sha256Hex } from './password.js';
 
+export const DEFAULT_USER_ID = 1;
 const BUSY_TIMEOUT_MS = 5000;
+
+const PER_USER_MIGRATED_SETTING_KEYS = [
+  'ai_mode',
+  'cron_morning',
+  'cron_evening',
+  'cron_salvage',
+  'daily_brief',
+  'daily_brief_at',
+  'push_config',
+  'external_agent_config',
+  'last_agent_seen_at',
+  'last_agent_name',
+] as const;
 
 const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
   (db) => {
@@ -98,6 +113,78 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
       CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category);
     `);
   },
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        display_name TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'user',
+        password_hash TEXT NOT NULL DEFAULT '',
+        api_token TEXT NOT NULL UNIQUE,
+        token_version INTEGER NOT NULL DEFAULT 1,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(lower(username));
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_api_token ON users(api_token);
+
+      CREATE TABLE IF NOT EXISTS user_settings (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (user_id, key)
+      );
+    `);
+
+    const nowIso = new Date().toISOString();
+    const existingTokenRow = db
+      .prepare("SELECT value FROM settings WHERE key = 'api_token'")
+      .get() as { value: string } | undefined;
+    const adminToken =
+      existingTokenRow?.value?.trim() || randomBytes(32).toString('hex');
+
+    db.prepare(
+      `INSERT OR IGNORE INTO users (
+         id, username, display_name, role, password_hash, api_token, token_version, disabled, created_at, updated_at
+       ) VALUES (?, 'admin', '管理员', 'admin', '', ?, 1, 0, ?, ?)`,
+    ).run(DEFAULT_USER_ID, adminToken, nowIso, nowIso);
+
+    const readGlobalStmt = db.prepare('SELECT value FROM settings WHERE key = ?');
+    const insertUserSettingStmt = db.prepare(
+      'INSERT OR IGNORE INTO user_settings(user_id, key, value) VALUES (?, ?, ?)',
+    );
+    for (const key of PER_USER_MIGRATED_SETTING_KEYS) {
+      const row = readGlobalStmt.get(key) as { value: string } | undefined;
+      if (row) {
+        insertUserSettingStmt.run(DEFAULT_USER_ID, key, row.value);
+      }
+    }
+    insertUserSettingStmt.run(DEFAULT_USER_ID, 'ai_config_source', 'system');
+
+    db.exec(`
+      ALTER TABLE raw_logs ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX IF NOT EXISTS idx_raw_logs_user_status_created
+        ON raw_logs(user_id, process_status, created_at);
+
+      ALTER TABLE tasks ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX IF NOT EXISTS idx_tasks_user_status_due
+        ON tasks(user_id, status, due_date);
+
+      ALTER TABLE memory_notes ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX IF NOT EXISTS idx_memory_notes_user_active
+        ON memory_notes(user_id, active, id);
+
+      ALTER TABLE reviews ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX IF NOT EXISTS idx_reviews_user_read
+        ON reviews(user_id, read_at, id);
+
+      ALTER TABLE agent_jobs ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX IF NOT EXISTS idx_agent_jobs_user_status_type
+        ON agent_jobs(user_id, status, job_type, created_at);
+    `);
+  },
 ];
 
 function migrate(db: DatabaseSync): void {
@@ -180,6 +267,33 @@ export function setSetting(db: DatabaseSync, key: string, value: string): void {
   ).run(key, value);
 }
 
+export function getUserSetting(db: DatabaseSync, userId: number, key: string): string | null {
+  const row = db
+    .prepare('SELECT value FROM user_settings WHERE user_id = ? AND key = ?')
+    .get(userId, key) as { value: string } | undefined;
+  return row ? row.value : null;
+}
+
+export function setUserSetting(
+  db: DatabaseSync,
+  userId: number,
+  key: string,
+  value: string,
+): void {
+  db.prepare(
+    `INSERT INTO user_settings(user_id, key, value)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+  ).run(userId, key, value);
+}
+
+export function getUserApiToken(db: DatabaseSync, userId: number = DEFAULT_USER_ID): string {
+  const row = db
+    .prepare('SELECT api_token FROM users WHERE id = ?')
+    .get(userId) as { api_token: string } | undefined;
+  return row?.api_token ?? '';
+}
+
 /**
  * 事务内分配短唯一任务 ID（t_101, t_102...）。
  * 字符串拼接在 JS 侧完成，避免 node:sqlite 把数字绑成 REAL 出现 t_101.0。
@@ -194,7 +308,12 @@ export function allocateTaskId(db: DatabaseSync): string {
   return `t_${seq}`;
 }
 
-export function wakeExpiredSnoozedTasks(db: DatabaseSync, today: string, nowIso: string): number {
+export function wakeExpiredSnoozedTasks(
+  db: DatabaseSync,
+  today: string,
+  nowIso: string,
+  userId: number = DEFAULT_USER_ID,
+): number {
   const info = db
     .prepare(
       `UPDATE tasks
@@ -202,11 +321,12 @@ export function wakeExpiredSnoozedTasks(db: DatabaseSync, today: string, nowIso:
            snooze_until = NULL,
            zombie_reason = NULL,
            updated_at = ?
-       WHERE status = 'snoozed'
+       WHERE user_id = ?
+         AND status = 'snoozed'
          AND snooze_until IS NOT NULL
          AND snooze_until <= ?`,
     )
-    .run(nowIso, today);
+    .run(nowIso, userId, today);
   return Number(info.changes ?? 0);
 }
 
@@ -226,23 +346,28 @@ export function setMemoryActive(
   db: DatabaseSync,
   id: number,
   active: 0 | 1,
+  userId: number = DEFAULT_USER_ID,
 ): SetMemoryActiveResult {
   return inTransaction(db, () => {
     const row = db
-      .prepare('SELECT id, active FROM memory_notes WHERE id = ?')
-      .get(id) as { id: number; active: number } | undefined;
+      .prepare('SELECT id, active FROM memory_notes WHERE id = ? AND user_id = ?')
+      .get(id, userId) as { id: number; active: number } | undefined;
     if (!row) {
       return { ok: false, reason: 'not_found' };
     }
     if (active === 1 && Number(row.active) === 0) {
       const cntRow = db
-        .prepare('SELECT COUNT(*) AS cnt FROM memory_notes WHERE active = 1')
-        .get() as { cnt: number } | undefined;
+        .prepare('SELECT COUNT(*) AS cnt FROM memory_notes WHERE user_id = ? AND active = 1')
+        .get(userId) as { cnt: number } | undefined;
       if (Number(cntRow?.cnt ?? 0) >= MAX_ACTIVE_MEMORIES) {
         return { ok: false, reason: 'limit_reached', maxActive: MAX_ACTIVE_MEMORIES };
       }
     }
-    db.prepare('UPDATE memory_notes SET active = ? WHERE id = ?').run(active, id);
+    db.prepare('UPDATE memory_notes SET active = ? WHERE id = ? AND user_id = ?').run(
+      active,
+      id,
+      userId,
+    );
     return { ok: true };
   });
 }
@@ -301,47 +426,96 @@ function seedAiConfigFromEnv(env: NodeJS.ProcessEnv): AiConfigStore {
   };
 }
 
+export function ensureUserDefaultSettings(
+  db: DatabaseSync,
+  userId: number,
+  env: NodeJS.ProcessEnv = process.env,
+  isBootstrapAdmin = false,
+): void {
+  const seed = db.prepare(
+    'INSERT OR IGNORE INTO user_settings(user_id, key, value) VALUES (?, ?, ?)',
+  );
+  const mode = isBootstrapAdmin && env.AI_MODE?.trim() === 'external' ? 'external' : 'api';
+  seed.run(userId, 'ai_mode', mode);
+  seed.run(userId, 'ai_config_source', 'system');
+  seed.run(userId, 'ai_config', JSON.stringify(createDefaultAiConfigStore()));
+  seed.run(userId, 'cron_morning', '0 9 * * *');
+  seed.run(userId, 'cron_evening', '0 21 * * *');
+  seed.run(userId, 'cron_salvage', '0 20 */3 * *');
+  seed.run(userId, 'daily_brief', '');
+  seed.run(userId, 'push_config', JSON.stringify(DEFAULT_PUSH_CONFIG));
+  const seededExternal: ExternalAgentConfig = isBootstrapAdmin
+    ? {
+        webhookUrl: env.AGENT_WEBHOOK_URL?.trim() || '',
+        webhookSecret: env.AGENT_WEBHOOK_SECRET?.trim() || '',
+        publicUrl: env.PUBLIC_URL?.trim().replace(/\/+$/, '') || '',
+      }
+    : { ...DEFAULT_EXTERNAL_AGENT_CONFIG };
+  seed.run(userId, 'external_agent_config', JSON.stringify(seededExternal));
+}
+
 export function ensureBootstrapSettings(db: DatabaseSync, env: NodeJS.ProcessEnv = process.env): void {
   inTransaction(db, () => {
-    if (!getSetting(db, 'api_token')) {
-      setSetting(db, 'api_token', env.API_TOKEN?.trim() || randomBytes(32).toString('hex'));
-    }
+    const nowIso = new Date().toISOString();
     if (!getSetting(db, 'cookie_secret')) {
       const secret = env.COOKIE_SECRET?.trim() || randomBytes(32).toString('hex');
       setSetting(db, 'cookie_secret', secret);
     }
-    if (getSetting(db, 'cron_morning') === null) {
-      setSetting(db, 'cron_morning', '0 9 * * *');
-    }
-    if (getSetting(db, 'cron_evening') === null) {
-      setSetting(db, 'cron_evening', '0 21 * * *');
-    }
-    if (getSetting(db, 'cron_salvage') === null) {
-      setSetting(db, 'cron_salvage', '0 20 */3 * *');
-    }
-    if (getSetting(db, 'daily_brief') === null) {
-      setSetting(db, 'daily_brief', '');
-    }
     if (!getSetting(db, 'next_task_seq')) {
       setSetting(db, 'next_task_seq', '101');
-    }
-    if (!getSetting(db, 'push_config')) {
-      setSetting(db, 'push_config', JSON.stringify(DEFAULT_PUSH_CONFIG));
-    }
-    if (!getSetting(db, 'external_agent_config')) {
-      const seededExternal: ExternalAgentConfig = {
-        webhookUrl: env.AGENT_WEBHOOK_URL?.trim() || '',
-        webhookSecret: env.AGENT_WEBHOOK_SECRET?.trim() || '',
-        publicUrl: env.PUBLIC_URL?.trim().replace(/\/+$/, '') || '',
-      };
-      setSetting(db, 'external_agent_config', JSON.stringify(seededExternal));
     }
     if (!getSetting(db, 'ai_config')) {
       setSetting(db, 'ai_config', JSON.stringify(seedAiConfigFromEnv(env)));
     }
-    if (!getSetting(db, 'ai_mode')) {
-      const mode = env.AI_MODE?.trim() === 'external' ? 'external' : 'api';
-      setSetting(db, 'ai_mode', mode);
+    if (getSetting(db, 'allow_registration') === null) {
+      setSetting(db, 'allow_registration', env.ALLOW_REGISTRATION?.trim() === '1' ? '1' : '0');
     }
+
+    const adminRow = db
+      .prepare('SELECT id, password_hash, api_token FROM users WHERE id = ?')
+      .get(DEFAULT_USER_ID) as
+      | { id: number; password_hash: string; api_token: string }
+      | undefined;
+
+    if (!adminRow) {
+      const adminToken = env.API_TOKEN?.trim() || randomBytes(32).toString('hex');
+      db.prepare(
+        `INSERT INTO users (
+           id, username, display_name, role, password_hash, api_token, token_version, disabled, created_at, updated_at
+         ) VALUES (?, 'admin', '管理员', 'admin', '', ?, 1, 0, ?, ?)`,
+      ).run(DEFAULT_USER_ID, adminToken, nowIso, nowIso);
+      if (env.API_TOKEN?.trim()) {
+        setSetting(db, 'api_token_env_seeded', '1');
+      }
+    } else if (env.API_TOKEN?.trim() && !getSetting(db, 'api_token_env_seeded')) {
+      db.prepare('UPDATE users SET api_token = ?, updated_at = ? WHERE id = ?').run(
+        env.API_TOKEN.trim(),
+        nowIso,
+        DEFAULT_USER_ID,
+      );
+      setSetting(db, 'api_token_env_seeded', '1');
+    }
+
+    const envPassword = env.APP_PASSWORD?.trim() ?? '';
+    if (envPassword) {
+      const digest = sha256Hex(envPassword);
+      const currentAdmin = db
+        .prepare('SELECT password_hash FROM users WHERE id = ?')
+        .get(DEFAULT_USER_ID) as { password_hash: string } | undefined;
+      const seededDigest = getSetting(db, 'seeded_app_password_sha256');
+      if (!currentAdmin?.password_hash || seededDigest !== digest) {
+        const nextHash = hashPassword(envPassword);
+        db.prepare(
+          `UPDATE users
+           SET password_hash = ?,
+               token_version = CASE WHEN password_hash != '' THEN token_version + 1 ELSE token_version END,
+               updated_at = ?
+           WHERE id = ?`,
+        ).run(nextHash, nowIso, DEFAULT_USER_ID);
+        setSetting(db, 'seeded_app_password_sha256', digest);
+      }
+    }
+
+    ensureUserDefaultSettings(db, DEFAULT_USER_ID, env, true);
   });
 }

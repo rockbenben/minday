@@ -584,6 +584,7 @@ describe('client autofill protection', () => {
     expect(cssSource).toMatch(/\.secret-input-masked\s*\{[^}]*-webkit-text-security:\s*disc/s);
 
     const guardedFiles = [
+      path.join(CLIENT_DIR, 'components/AdminDrawer.tsx'),
       path.join(CLIENT_DIR, 'components/SettingsDrawer.tsx'),
       path.join(CLIENT_DIR, 'components/ScheduleSettingsSection.tsx'),
       path.join(CLIENT_DIR, 'components/AiSettingsSection.tsx'),

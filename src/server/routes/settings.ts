@@ -1,19 +1,25 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import type {
-  AiConfigStore,
-  AiEndpoint,
-  ExternalAgentConfig,
-  PushConfig,
-  SettingsResponse,
-  SettingsUpdatePayload,
+import {
+  AiConfigSourceSchema,
+  type AiConfigStore,
+  type AiEndpoint,
+  type ExternalAgentConfig,
+  type PushConfig,
+  type SettingsResponse,
+  type SettingsUpdatePayload,
 } from '../../shared/types.js';
 import { testExternalAgentWebhook } from '../agentJobs.js';
-import { isAuthRequired } from '../auth.js';
+import { getAuthUser, isAuthRequired } from '../auth.js';
 import type { CronManager } from '../cron.js';
 import { validateCronExpr } from '../cron.js';
-import { getSetting, inTransaction, setSetting } from '../db.js';
+import {
+  getUserApiToken,
+  getUserSetting,
+  inTransaction,
+  setUserSetting,
+} from '../db.js';
 import type { EventHub } from '../events.js';
 import { detectLanUrls, resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
 import { dispatchOptionalPush } from '../push.js';
@@ -22,6 +28,7 @@ import { testAiConnection } from '../ai/protocols.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import {
   findStoredEndpointForMerge,
+  getSystemAiSummary,
   isAiConfigured,
   maskAiConfigForClient,
   maskExternalAgentConfigForClient,
@@ -30,33 +37,41 @@ import {
   mergeEndpoint,
   mergeExternalAgentConfig,
   mergePushConfig,
-  readAiConfig,
+  readAiConfigSource,
   readAiMode,
   readExternalAgentConfig,
   readPushConfig,
-  saveAiConfig,
+  readUserAiConfig,
+  saveAiConfigSource,
   saveAiMode,
   saveExternalAgentConfig,
   savePushConfig,
+  saveUserAiConfig,
 } from '../ai/settings.js';
 
 function buildSettingsResponse(
   db: DatabaseSync,
   env: NodeJS.ProcessEnv,
+  user: ReturnType<typeof getAuthUser>,
 ): SettingsResponse {
   const port = Number.parseInt(env.PORT ?? '3000', 10) || 3000;
   return {
     inDocker: env.IN_DOCKER === '1',
-    aiMode: readAiMode(db),
-    aiConfig: maskAiConfigForClient(readAiConfig(db)),
-    cronMorning: getSetting(db, 'cron_morning') ?? '0 9 * * *',
-    cronEvening: getSetting(db, 'cron_evening') ?? '0 21 * * *',
-    cronSalvage: getSetting(db, 'cron_salvage') ?? '0 20 */3 * *',
-    pushConfig: maskPushConfigForClient(readPushConfig(db)),
-    externalAgentConfig: maskExternalAgentConfigForClient(readExternalAgentConfig(db)),
+    aiMode: readAiMode(db, user.id),
+    aiConfigSource: readAiConfigSource(db, user.id),
+    systemAiSummary: getSystemAiSummary(db),
+    aiConfig: maskAiConfigForClient(readUserAiConfig(db, user.id)),
+    cronMorning: getUserSetting(db, user.id, 'cron_morning') ?? '0 9 * * *',
+    cronEvening: getUserSetting(db, user.id, 'cron_evening') ?? '0 21 * * *',
+    cronSalvage: getUserSetting(db, user.id, 'cron_salvage') ?? '0 20 */3 * *',
+    pushConfig: maskPushConfigForClient(readPushConfig(db, user.id)),
+    externalAgentConfig: maskExternalAgentConfigForClient(
+      readExternalAgentConfig(db, user.id),
+    ),
     lanUrls: detectLanUrls(port, { inDocker: env.IN_DOCKER === '1' }),
-    apiToken: getSetting(db, 'api_token') ?? '',
-    authRequired: isAuthRequired(env),
+    apiToken: getUserApiToken(db, user.id),
+    authRequired: isAuthRequired(db, env),
+    user,
   };
 }
 
@@ -70,10 +85,12 @@ export function createSettingsRoutes(
   const app = new Hono();
 
   app.get('/', (c) => {
-    return c.json(buildSettingsResponse(db, env));
+    const user = getAuthUser(c);
+    return c.json(buildSettingsResponse(db, env, user));
   });
 
   app.put('/', async (c) => {
+    const user = getAuthUser(c);
     let body: SettingsUpdatePayload = {};
     try {
       body = (await c.req.json()) as SettingsUpdatePayload;
@@ -82,6 +99,13 @@ export function createSettingsRoutes(
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+    }
+
+    if (body.aiConfigSource !== undefined) {
+      const parsedSource = AiConfigSourceSchema.safeParse(body.aiConfigSource);
+      if (!parsedSource.success) {
+        return c.json({ error: 'aiConfigSource 必须是 system 或 custom' }, 400);
+      }
     }
 
     const cronPairs: Array<[string, unknown, string]> = [
@@ -116,19 +140,23 @@ export function createSettingsRoutes(
 
     inTransaction(db, () => {
       if (body.aiMode === 'api' || body.aiMode === 'external') {
-        saveAiMode(db, body.aiMode);
+        saveAiMode(db, body.aiMode, user.id);
+      }
+
+      if (body.aiConfigSource === 'system' || body.aiConfigSource === 'custom') {
+        saveAiConfigSource(db, body.aiConfigSource, user.id);
       }
 
       if (body.aiConfig && typeof body.aiConfig === 'object' && !Array.isArray(body.aiConfig)) {
-        const stored = readAiConfig(db);
+        const stored = readUserAiConfig(db, user.id);
         const merged = mergeAiConfig(body.aiConfig as AiConfigStore, stored);
-        saveAiConfig(db, merged);
+        saveUserAiConfig(db, merged, user.id);
       }
 
       if (body.pushConfig && typeof body.pushConfig === 'object' && !Array.isArray(body.pushConfig)) {
-        const storedPush = readPushConfig(db);
+        const storedPush = readPushConfig(db, user.id);
         const mergedPush = mergePushConfig(body.pushConfig, storedPush);
-        savePushConfig(db, mergedPush);
+        savePushConfig(db, mergedPush, user.id);
       }
 
       if (
@@ -136,38 +164,41 @@ export function createSettingsRoutes(
         typeof body.externalAgentConfig === 'object' &&
         !Array.isArray(body.externalAgentConfig)
       ) {
-        const storedExt = readExternalAgentConfig(db);
+        const storedExt = readExternalAgentConfig(db, user.id);
         const mergedExt = mergeExternalAgentConfig(body.externalAgentConfig, storedExt);
-        saveExternalAgentConfig(db, mergedExt);
+        saveExternalAgentConfig(db, mergedExt, user.id);
       }
 
       for (const [key, expr] of cronPairs) {
         if (typeof expr === 'string') {
-          setSetting(db, key, expr.trim());
+          setUserSetting(db, user.id, key, expr.trim());
         }
       }
     });
 
-    if (readAiMode(db) === 'external') {
-      queue.clearPendingTimers();
+    if (readAiMode(db, user.id) === 'external') {
+      queue.clearPendingTimers(user.id);
     }
-    cron.reload();
+    cron.reloadUser(user.id);
 
-    if (readAiMode(db) === 'api' && isAiConfigured(db)) {
+    if (readAiMode(db, user.id) === 'api' && isAiConfigured(db, user.id)) {
       const pending = db
-        .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
-        .get() as { cnt: number };
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status = 'pending'`,
+        )
+        .get(user.id) as { cnt: number };
       if ((pending?.cnt ?? 0) > 0) {
-        queue.scheduleReduce();
+        queue.scheduleReduce(user.id);
       }
     }
 
-    opts.events?.emit('settings');
-    opts.events?.emit('dashboard');
-    return c.json(buildSettingsResponse(db, env));
+    opts.events?.emit(user.id, 'settings');
+    opts.events?.emit(user.id, 'dashboard');
+    return c.json(buildSettingsResponse(db, env, user));
   });
 
   app.post('/ai/test', async (c) => {
+    const user = getAuthUser(c);
     let body: { providerId?: unknown; endpoint?: unknown } = {};
     try {
       body = (await c.req.json()) as { providerId?: unknown; endpoint?: unknown };
@@ -182,7 +213,7 @@ export function createSettingsRoutes(
       return c.json({ error: '缺少 endpoint 参数' }, 400);
     }
 
-    const stored = readAiConfig(db);
+    const stored = readUserAiConfig(db, user.id);
     const pid = typeof body.providerId === 'string' ? body.providerId : stored.activeProviderId;
     const candidateEndpoint = body.endpoint as AiEndpoint;
     const candidate = mergeEndpoint(
@@ -201,6 +232,7 @@ export function createSettingsRoutes(
   });
 
   app.post('/agent-webhook/test', async (c) => {
+    const user = getAuthUser(c);
     let body: Partial<ExternalAgentConfig> = {};
     try {
       const text = await c.req.text();
@@ -215,10 +247,11 @@ export function createSettingsRoutes(
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 
-    const storedExt = readExternalAgentConfig(db);
+    const storedExt = readExternalAgentConfig(db, user.id);
     const merged = mergeExternalAgentConfig(body, storedExt);
     const effectivePublicUrl =
-      merged.publicUrl || resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env));
+      merged.publicUrl ||
+      resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env), user.id);
     const timeCtx = getTimeContext(opts.tz);
 
     const res = await testExternalAgentWebhook(
@@ -234,12 +267,16 @@ export function createSettingsRoutes(
     );
 
     if (!res.ok) {
-      return c.json({ ok: false, error: res.error, status: res.status, latencyMs: res.latencyMs }, 400);
+      return c.json(
+        { ok: false, error: res.error, status: res.status, latencyMs: res.latencyMs },
+        400,
+      );
     }
     return c.json({ ok: true, status: res.status, latencyMs: res.latencyMs });
   });
 
   app.post('/push/test', async (c) => {
+    const user = getAuthUser(c);
     let body: Partial<PushConfig> = {};
     try {
       const text = await c.req.text();
@@ -254,7 +291,7 @@ export function createSettingsRoutes(
       return c.json({ error: '请求体必须是 JSON 对象' }, 400);
     }
 
-    const merged = mergePushConfig(body, readPushConfig(db));
+    const merged = mergePushConfig(body, readPushConfig(db, user.id));
     const hasTgToken = Boolean(merged.telegramBotToken.trim());
     const hasTgChat = Boolean(merged.telegramChatId.trim());
     if (hasTgToken !== hasTgChat) {
@@ -291,8 +328,14 @@ export function createSettingsRoutes(
   });
 
   app.post('/token/rotate', (c) => {
+    const user = getAuthUser(c);
     const nextToken = randomBytes(32).toString('hex');
-    setSetting(db, 'api_token', nextToken);
+    const nowIso = getTimeContext(opts.tz).iso;
+    db.prepare('UPDATE users SET api_token = ?, updated_at = ? WHERE id = ?').run(
+      nextToken,
+      nowIso,
+      user.id,
+    );
     return c.json({ apiToken: nextToken });
   });
 

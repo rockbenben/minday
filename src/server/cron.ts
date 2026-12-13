@@ -5,7 +5,7 @@ import { dispatchExternalAgentWebhook, enqueueAgentJob } from './agentJobs.js';
 import type { AiJobQueue } from './ai/queue.js';
 import { runReview } from './ai/reviewer.js';
 import { readAiMode } from './ai/settings.js';
-import { getSetting } from './db.js';
+import { DEFAULT_USER_ID, getUserSetting } from './db.js';
 import type { EventHub } from './events.js';
 import { resolvePublicBaseUrl } from './network.js';
 import { getTimeContext, resolveTimeZone } from './time.js';
@@ -22,7 +22,7 @@ export function validateCronExpr(expr: string): string | null {
 }
 
 export class CronManager {
-  private jobs: Cron[] = [];
+  private readonly jobsByUser = new Map<number, Cron[]>();
   private readonly db: DatabaseSync;
   private readonly queue: AiJobQueue;
   private readonly tz: string;
@@ -46,74 +46,120 @@ export class CronManager {
 
   reload(): void {
     this.stopAll();
+    const users = this.db
+      .prepare('SELECT id FROM users WHERE disabled = 0')
+      .all() as Array<{ id: number }>;
+    for (const user of users) {
+      this.reloadUser(user.id);
+    }
+  }
+
+  reloadUser(userId: number = DEFAULT_USER_ID): void {
+    this.removeUser(userId);
+
+    const userRow = this.db
+      .prepare('SELECT id, disabled FROM users WHERE id = ?')
+      .get(userId) as { id: number; disabled: number } | undefined;
+    if (!userRow || userRow.disabled !== 0) {
+      return;
+    }
 
     const entries: Array<{ type: ReviewType; expr: string }> = [
-      { type: 'morning', expr: getSetting(this.db, 'cron_morning') ?? '0 9 * * *' },
-      { type: 'evening', expr: getSetting(this.db, 'cron_evening') ?? '0 21 * * *' },
-      { type: 'salvage', expr: getSetting(this.db, 'cron_salvage') ?? '0 20 */3 * *' },
+      {
+        type: 'morning',
+        expr: getUserSetting(this.db, userId, 'cron_morning') ?? '0 9 * * *',
+      },
+      {
+        type: 'evening',
+        expr: getUserSetting(this.db, userId, 'cron_evening') ?? '0 21 * * *',
+      },
+      {
+        type: 'salvage',
+        expr: getUserSetting(this.db, userId, 'cron_salvage') ?? '0 20 */3 * *',
+      },
     ];
 
+    const userJobs: Cron[] = [];
     for (const entry of entries) {
       if (!entry.expr.trim()) continue;
       const err = validateCronExpr(entry.expr);
       if (err) {
-        console.warn(`[cron] 无效的 ${entry.type} 表达式 "${entry.expr}"：${err}`);
+        console.warn(`[cron] user=${userId} 无效的 ${entry.type} 表达式 "${entry.expr}"：${err}`);
         continue;
       }
       const job = new Cron(
         entry.expr.trim(),
         { timezone: this.tz, protect: true },
         () => {
-          if (readAiMode(this.db) === 'external') {
-            void this.triggerExternalJob(entry.type).catch((e) => {
-              console.error(`[cron] external job ${entry.type} failed:`, e);
+          if (readAiMode(this.db, userId) === 'external') {
+            void this.triggerExternalJob(entry.type, userId).catch((e) => {
+              console.error(`[cron] user=${userId} external job ${entry.type} failed:`, e);
             });
             return;
           }
-          void this.queue.enqueue(`review-${entry.type}`, async () => {
+          void this.queue.enqueueForUser(userId, `review-${entry.type}`, async () => {
             await runReview(this.db, entry.type, {
+              userId,
               tz: this.tz,
               fetchFn: this.fetchFn,
             });
-            this.events?.emit('reviews');
-            this.events?.emit('dashboard');
+            this.events?.emit(userId, 'reviews');
+            this.events?.emit(userId, 'dashboard');
           });
         },
       );
-      this.jobs.push(job);
+      userJobs.push(job);
+    }
+
+    if (userJobs.length > 0) {
+      this.jobsByUser.set(userId, userJobs);
     }
   }
 
-  async triggerExternalJob(type: ReviewType): Promise<void> {
+  removeUser(userId: number): void {
+    const existing = this.jobsByUser.get(userId);
+    if (!existing) return;
+    for (const job of existing) {
+      job.stop();
+    }
+    this.jobsByUser.delete(userId);
+  }
+
+  async triggerExternalJob(type: ReviewType, userId: number = DEFAULT_USER_ID): Promise<void> {
     const timeCtx = getTimeContext(this.tz);
     const { job } = enqueueAgentJob(this.db, {
+      userId,
       jobType: type,
       triggerSource: 'cron',
       nowIso: timeCtx.iso,
       dedupePending: true,
     });
     const pendingRow = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`)
-      .get() as { cnt: number } | undefined;
-    this.events?.emit('jobs', { jobId: job.id, jobType: type });
-    this.events?.emit('dashboard');
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
+      )
+      .get(userId) as { cnt: number } | undefined;
+    this.events?.emit(userId, 'jobs', { jobId: job.id, jobType: type });
+    this.events?.emit(userId, 'dashboard');
     await dispatchExternalAgentWebhook(
       this.db,
       {
         event: `cron.${type}`,
         job,
         pendingLogsCount: Number(pendingRow?.cnt ?? 0),
-        publicUrl: resolvePublicBaseUrl(this.db, this.env),
+        publicUrl: resolvePublicBaseUrl(this.db, this.env, undefined, userId),
         nowIso: timeCtx.iso,
       },
-      { fetchFn: this.fetchFn },
+      { userId, fetchFn: this.fetchFn },
     );
   }
 
   stopAll(): void {
-    for (const job of this.jobs) {
-      job.stop();
+    for (const jobs of this.jobsByUser.values()) {
+      for (const job of jobs) {
+        job.stop();
+      }
     }
-    this.jobs = [];
+    this.jobsByUser.clear();
   }
 }

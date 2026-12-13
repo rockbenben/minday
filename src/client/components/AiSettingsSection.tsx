@@ -52,7 +52,12 @@ interface AiSettingsSectionProps {
   draft: AiConfigStore;
   stored: AiConfigStore;
   inDocker: boolean;
+  title?: string;
   onChange: (next: AiConfigStore) => void;
+  onTest?: (
+    providerId: string,
+    endpoint: AiEndpoint,
+  ) => Promise<{ ok: boolean; reply?: string; error?: string }>;
 }
 
 const PRESET_GROUPS: readonly AiPresetGroup[] = ['cloud', 'aggregator', 'local', 'coding'];
@@ -76,7 +81,9 @@ export function AiSettingsSection({
   draft,
   stored,
   inDocker,
+  title = 'AI 服务商',
   onChange,
+  onTest,
 }: AiSettingsSectionProps) {
   const [testing, setTesting] = useState(false);
   const [showAllChips, setShowAllChips] = useState(false);
@@ -234,7 +241,7 @@ export function AiSettingsSection({
     setTestResult(null);
     const t0 = performance.now();
     try {
-      const res = await api.testAi(draft.activeProviderId, rec);
+      const res = await (onTest ?? api.testAi)(draft.activeProviderId, rec);
       const latencyMs = Math.round(performance.now() - t0);
       if (res.ok) {
         setTestResult({
@@ -280,7 +287,7 @@ export function AiSettingsSection({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium text-zinc-200">AI 服务商</div>
+        <div className="text-sm font-medium text-zinc-200">{title}</div>
         {resources && (
           <div className="flex items-center gap-3 text-xs">
             {resources.docs && (

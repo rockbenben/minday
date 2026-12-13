@@ -2,27 +2,36 @@ import { createHmac } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AgentJobItem, AgentJobType } from '../shared/types.js';
 import { readExternalAgentConfig } from './ai/settings.js';
-import { getSetting, inTransaction, setSetting } from './db.js';
+import {
+  DEFAULT_USER_ID,
+  getUserSetting,
+  inTransaction,
+  setUserSetting,
+} from './db.js';
 
 export function touchAgentSeen(
   db: DatabaseSync,
   nowIso: string,
   agentName?: string | null,
+  userId: number = DEFAULT_USER_ID,
 ): void {
-  setSetting(db, 'last_agent_seen_at', nowIso);
+  setUserSetting(db, userId, 'last_agent_seen_at', nowIso);
   const trimmed = agentName?.trim();
   if (trimmed) {
-    setSetting(db, 'last_agent_name', trimmed.slice(0, 80));
+    setUserSetting(db, userId, 'last_agent_name', trimmed.slice(0, 80));
   }
 }
 
-export function readAgentSeen(db: DatabaseSync): {
+export function readAgentSeen(
+  db: DatabaseSync,
+  userId: number = DEFAULT_USER_ID,
+): {
   last_agent_seen_at: string | null;
   last_agent_name: string | null;
 } {
   return {
-    last_agent_seen_at: getSetting(db, 'last_agent_seen_at'),
-    last_agent_name: getSetting(db, 'last_agent_name'),
+    last_agent_seen_at: getUserSetting(db, userId, 'last_agent_seen_at'),
+    last_agent_name: getUserSetting(db, userId, 'last_agent_name'),
   };
 }
 
@@ -31,7 +40,11 @@ export function toUtcIso(iso: string): string {
   return new Date(Number.isFinite(ms) ? ms : Date.now()).toISOString();
 }
 
-export function expireStaleClaims(db: DatabaseSync, nowIso: string): number {
+export function expireStaleClaims(
+  db: DatabaseSync,
+  nowIso: string,
+  userId: number = DEFAULT_USER_ID,
+): number {
   const nowUtc = toUtcIso(nowIso);
   const info = db
     .prepare(
@@ -40,15 +53,17 @@ export function expireStaleClaims(db: DatabaseSync, nowIso: string): number {
            claimed_by = NULL,
            claimed_until = NULL,
            updated_at = ?
-       WHERE status = 'claimed'
+       WHERE user_id = ?
+         AND status = 'claimed'
          AND claimed_until IS NOT NULL
          AND claimed_until <= ?`,
     )
-    .run(nowIso, nowUtc);
+    .run(nowIso, userId, nowUtc);
   return Number(info.changes ?? 0);
 }
 
 export interface EnqueueAgentJobInput {
+  userId?: number;
   jobType: AgentJobType;
   triggerSource: string;
   payload?: Record<string, unknown> | null;
@@ -59,8 +74,9 @@ export interface EnqueueAgentJobInput {
 export function pruneOldAgentJobs(
   db: DatabaseSync,
   nowIso: string,
-  opts: { retentionDays?: number; keepLatest?: number } = {},
+  opts: { userId?: number; retentionDays?: number; keepLatest?: number } = {},
 ): number {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
   const retentionDays = Math.max(1, opts.retentionDays ?? 30);
   const keepLatest = Math.max(0, opts.keepLatest ?? 200);
   const nowMs = Date.parse(nowIso);
@@ -69,10 +85,10 @@ export function pruneOldAgentJobs(
   const finished = db
     .prepare(
       `SELECT id, updated_at FROM agent_jobs
-       WHERE status IN ('done', 'failed')
+       WHERE user_id = ? AND status IN ('done', 'failed')
        ORDER BY id DESC`,
     )
-    .all() as Array<{ id: number; updated_at: string }>;
+    .all(userId) as Array<{ id: number; updated_at: string }>;
 
   const toDelete: number[] = [];
   for (let i = 0; i < finished.length; i++) {
@@ -86,9 +102,9 @@ export function pruneOldAgentJobs(
   }
 
   if (toDelete.length === 0) return 0;
-  const delStmt = db.prepare('DELETE FROM agent_jobs WHERE id = ?');
+  const delStmt = db.prepare('DELETE FROM agent_jobs WHERE id = ? AND user_id = ?');
   for (const id of toDelete) {
-    delStmt.run(id);
+    delStmt.run(id, userId);
   }
   return toDelete.length;
 }
@@ -97,43 +113,41 @@ export function enqueueAgentJob(
   db: DatabaseSync,
   input: EnqueueAgentJobInput,
 ): { job: AgentJobItem; deduplicated: boolean } {
+  const userId = input.userId ?? DEFAULT_USER_ID;
   const dedupe = input.dedupePending ?? true;
   const payloadJson = input.payload ? JSON.stringify(input.payload) : null;
 
   return inTransaction(db, () => {
-    expireStaleClaims(db, input.nowIso);
+    expireStaleClaims(db, input.nowIso, userId);
 
     if (dedupe) {
-      // 只合并仍待处理的作业：已被认领（claimed）的作业正由 Agent 处理，
-      // 把新记录并进去只会让 webhook 唤醒一个无法再认领的作业（409），
-      // 新记录就得等到下一次触发才被整理。
       const existing = db
         .prepare(
           `SELECT * FROM agent_jobs
-           WHERE job_type = ? AND status = 'pending'
+           WHERE user_id = ? AND job_type = ? AND status = 'pending'
            ORDER BY id ASC
            LIMIT 1`,
         )
-        .get(input.jobType) as unknown as AgentJobItem | undefined;
+        .get(userId, input.jobType) as unknown as AgentJobItem | undefined;
 
       if (existing) {
         if (payloadJson !== null) {
           db.prepare(
             `UPDATE agent_jobs
              SET payload_json = ?, updated_at = ?
-             WHERE id = ?`,
-          ).run(payloadJson, input.nowIso, existing.id);
+             WHERE id = ? AND user_id = ?`,
+          ).run(payloadJson, input.nowIso, existing.id, userId);
         } else {
           db.prepare(
             `UPDATE agent_jobs
              SET updated_at = ?
-             WHERE id = ?`,
-          ).run(input.nowIso, existing.id);
+             WHERE id = ? AND user_id = ?`,
+          ).run(input.nowIso, existing.id, userId);
         }
         const refreshed = db
-          .prepare('SELECT * FROM agent_jobs WHERE id = ?')
-          .get(existing.id) as unknown as AgentJobItem;
-        pruneOldAgentJobs(db, input.nowIso);
+          .prepare('SELECT * FROM agent_jobs WHERE id = ? AND user_id = ?')
+          .get(existing.id, userId) as unknown as AgentJobItem;
+        pruneOldAgentJobs(db, input.nowIso, { userId });
         return { job: { ...refreshed }, deduplicated: true };
       }
     }
@@ -141,39 +155,47 @@ export function enqueueAgentJob(
     const res = db
       .prepare(
         `INSERT INTO agent_jobs (
-           job_type, trigger_source, status, payload_json,
+           user_id, job_type, trigger_source, status, payload_json,
            claimed_by, claimed_until, error_detail, created_at, updated_at
-         ) VALUES (?, ?, 'pending', ?, NULL, NULL, NULL, ?, ?)`,
+         ) VALUES (?, ?, ?, 'pending', ?, NULL, NULL, NULL, ?, ?)`,
       )
-      .run(input.jobType, input.triggerSource, payloadJson, input.nowIso, input.nowIso);
+      .run(userId, input.jobType, input.triggerSource, payloadJson, input.nowIso, input.nowIso);
 
     const row = db
-      .prepare('SELECT * FROM agent_jobs WHERE id = ?')
-      .get(Number(res.lastInsertRowid)) as unknown as AgentJobItem;
-    pruneOldAgentJobs(db, input.nowIso);
+      .prepare('SELECT * FROM agent_jobs WHERE id = ? AND user_id = ?')
+      .get(Number(res.lastInsertRowid), userId) as unknown as AgentJobItem;
+    pruneOldAgentJobs(db, input.nowIso, { userId });
     return { job: { ...row }, deduplicated: false };
   });
 }
 
-export function listOpenAgentJobs(db: DatabaseSync, nowIso: string): AgentJobItem[] {
-  expireStaleClaims(db, nowIso);
+export function listOpenAgentJobs(
+  db: DatabaseSync,
+  nowIso: string,
+  userId: number = DEFAULT_USER_ID,
+): AgentJobItem[] {
+  expireStaleClaims(db, nowIso, userId);
   const rows = db
     .prepare(
       `SELECT * FROM agent_jobs
-       WHERE status IN ('pending', 'claimed')
+       WHERE user_id = ? AND status IN ('pending', 'claimed')
        ORDER BY id ASC`,
     )
-    .all() as unknown as AgentJobItem[];
+    .all(userId) as unknown as AgentJobItem[];
   return rows.map((r) => ({ ...r }));
 }
 
-export function countOpenAgentJobs(db: DatabaseSync, nowIso: string): number {
-  expireStaleClaims(db, nowIso);
+export function countOpenAgentJobs(
+  db: DatabaseSync,
+  nowIso: string,
+  userId: number = DEFAULT_USER_ID,
+): number {
+  expireStaleClaims(db, nowIso, userId);
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS cnt FROM agent_jobs WHERE status IN ('pending', 'claimed')`,
+      `SELECT COUNT(*) AS cnt FROM agent_jobs WHERE user_id = ? AND status IN ('pending', 'claimed')`,
     )
-    .get() as { cnt: number } | undefined;
+    .get(userId) as { cnt: number } | undefined;
   return Number(row?.cnt ?? 0);
 }
 
@@ -183,6 +205,7 @@ export function claimAgentJob(
   agentName: string,
   leaseSeconds: number,
   nowIso: string,
+  userId: number = DEFAULT_USER_ID,
 ): { ok: true; job: AgentJobItem } | { ok: false; reason: 'not_found' | 'conflict'; job?: AgentJobItem } {
   const safeLeaseSec = Math.min(Math.max(Math.floor(leaseSeconds) || 300, 30), 3600);
   const nowMs = Date.parse(nowIso);
@@ -190,10 +213,10 @@ export function claimAgentJob(
   const safeAgent = agentName.trim().slice(0, 80) || 'external-agent';
 
   return inTransaction(db, () => {
-    expireStaleClaims(db, nowIso);
+    expireStaleClaims(db, nowIso, userId);
     const existing = db
-      .prepare('SELECT * FROM agent_jobs WHERE id = ?')
-      .get(jobId) as unknown as AgentJobItem | undefined;
+      .prepare('SELECT * FROM agent_jobs WHERE id = ? AND user_id = ?')
+      .get(jobId, userId) as unknown as AgentJobItem | undefined;
     if (!existing) {
       return { ok: false as const, reason: 'not_found' as const };
     }
@@ -207,12 +230,12 @@ export function claimAgentJob(
            claimed_by = ?,
            claimed_until = ?,
            updated_at = ?
-       WHERE id = ?`,
-    ).run(safeAgent, claimUntilIso, nowIso, jobId);
+       WHERE id = ? AND user_id = ?`,
+    ).run(safeAgent, claimUntilIso, nowIso, jobId, userId);
 
     const updated = db
-      .prepare('SELECT * FROM agent_jobs WHERE id = ?')
-      .get(jobId) as unknown as AgentJobItem;
+      .prepare('SELECT * FROM agent_jobs WHERE id = ? AND user_id = ?')
+      .get(jobId, userId) as unknown as AgentJobItem;
     return { ok: true as const, job: { ...updated } };
   });
 }
@@ -221,6 +244,7 @@ export function completeAgentJob(
   db: DatabaseSync,
   jobId: number,
   nowIso: string,
+  userId: number = DEFAULT_USER_ID,
 ): AgentJobItem | null {
   const info = db
     .prepare(
@@ -229,13 +253,13 @@ export function completeAgentJob(
            claimed_until = NULL,
            error_detail = NULL,
            updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND user_id = ?`,
     )
-    .run(nowIso, jobId);
+    .run(nowIso, jobId, userId);
   if (Number(info.changes ?? 0) === 0) return null;
   const row = db
-    .prepare('SELECT * FROM agent_jobs WHERE id = ?')
-    .get(jobId) as unknown as AgentJobItem | undefined;
+    .prepare('SELECT * FROM agent_jobs WHERE id = ? AND user_id = ?')
+    .get(jobId, userId) as unknown as AgentJobItem | undefined;
   return row ? { ...row } : null;
 }
 
@@ -244,6 +268,7 @@ export function failAgentJob(
   jobId: number,
   errorDetail: string,
   nowIso: string,
+  userId: number = DEFAULT_USER_ID,
 ): AgentJobItem | null {
   const info = db
     .prepare(
@@ -252,13 +277,13 @@ export function failAgentJob(
            claimed_until = NULL,
            error_detail = ?,
            updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND user_id = ?`,
     )
-    .run(errorDetail.slice(0, 500), nowIso, jobId);
+    .run(errorDetail.slice(0, 500), nowIso, jobId, userId);
   if (Number(info.changes ?? 0) === 0) return null;
   const row = db
-    .prepare('SELECT * FROM agent_jobs WHERE id = ?')
-    .get(jobId) as unknown as AgentJobItem | undefined;
+    .prepare('SELECT * FROM agent_jobs WHERE id = ? AND user_id = ?')
+    .get(jobId, userId) as unknown as AgentJobItem | undefined;
   return row ? { ...row } : null;
 }
 
@@ -266,6 +291,7 @@ export function completeOpenJobsByType(
   db: DatabaseSync,
   jobType: AgentJobType,
   nowIso: string,
+  userId: number = DEFAULT_USER_ID,
 ): number {
   const info = db
     .prepare(
@@ -274,10 +300,11 @@ export function completeOpenJobsByType(
            claimed_until = NULL,
            error_detail = NULL,
            updated_at = ?
-       WHERE job_type = ?
+       WHERE user_id = ?
+         AND job_type = ?
          AND status IN ('pending', 'claimed')`,
     )
-    .run(nowIso, jobType);
+    .run(nowIso, userId, jobType);
   return Number(info.changes ?? 0);
 }
 
@@ -295,9 +322,10 @@ export async function dispatchExternalAgentWebhook(
     publicUrl: string;
     nowIso: string;
   },
-  opts: { fetchFn?: typeof fetch } = {},
+  opts: { userId?: number; fetchFn?: typeof fetch } = {},
 ): Promise<WebhookDispatchResult> {
-  const cfg = readExternalAgentConfig(db);
+  const userId = opts.userId ?? DEFAULT_USER_ID;
+  const cfg = readExternalAgentConfig(db, userId);
   const webhookUrl = cfg.webhookUrl.trim();
   if (!webhookUrl) {
     return { sent: false };

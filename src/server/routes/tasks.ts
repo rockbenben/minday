@@ -7,6 +7,7 @@ import { TaskNotFoundError, runTaskBreakdown } from '../ai/breakdown.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import type { LlmCaller } from '../ai/reducer.js';
 import { configProblem, getActiveAiEndpoint, readAiMode } from '../ai/settings.js';
+import { getAuthUser } from '../auth.js';
 import type { EventHub } from '../events.js';
 import { resolvePublicBaseUrl, resolveRequestOrigin } from '../network.js';
 import { getTaskById } from '../taskUtils.js';
@@ -29,6 +30,7 @@ export function createTaskRoutes(
   const app = new Hono();
 
   app.post('/:id/action', async (c) => {
+    const user = getAuthUser(c);
     const taskId = c.req.param('id').trim();
     let body: { action?: unknown } = {};
     try {
@@ -46,6 +48,7 @@ export function createTaskRoutes(
     }
 
     const result = executeTaskAction(db, taskId, parsed.data, {
+      userId: user.id,
       tz: opts.tz,
       events: opts.events,
     });
@@ -57,6 +60,7 @@ export function createTaskRoutes(
   });
 
   app.post('/:id/steps', async (c) => {
+    const user = getAuthUser(c);
     const taskId = c.req.param('id').trim();
     let body: unknown;
     try {
@@ -74,6 +78,7 @@ export function createTaskRoutes(
     }
 
     const result = executeTaskStepAction(db, taskId, parsed.data, {
+      userId: user.id,
       tz: opts.tz,
       events: opts.events,
     });
@@ -88,22 +93,25 @@ export function createTaskRoutes(
   });
 
   app.post('/:id/breakdown', async (c) => {
+    const user = getAuthUser(c);
     const taskId = c.req.param('id').trim();
-    const existing = getTaskById(db, taskId);
+    const existing = getTaskById(db, taskId, user.id);
     if (!existing) {
       return c.json({ error: '任务不存在' }, 404);
     }
 
-    if (readAiMode(db) === 'external') {
+    if (readAiMode(db, user.id) === 'external') {
       const timeCtx = getTimeContext(opts.tz);
       db.prepare(
-        `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-         VALUES (?, 'web', 'pending', NULL, NULL, ?)`,
+        `INSERT INTO raw_logs (user_id, content, source, process_status, ai_summary, error_detail, created_at)
+         VALUES (?, ?, 'web', 'pending', NULL, NULL, ?)`,
       ).run(
+        user.id,
         `请对任务「${existing.title}」（${existing.id}）按任务执行视角做切入分析，并拆解出 3~6 条可执行步骤清单（通过 update 写回 analysis 与 steps）。`,
         timeCtx.iso,
       );
       const { job } = enqueueAgentJob(db, {
+        userId: user.id,
         jobType: 'reduce',
         triggerSource: 'manual',
         nowIso: timeCtx.iso,
@@ -111,23 +119,23 @@ export function createTaskRoutes(
       });
       const pendingRow = db
         .prepare(
-          `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+          `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
         )
-        .get() as { cnt: number } | undefined;
+        .get(user.id) as { cnt: number } | undefined;
       const webhook = await dispatchExternalAgentWebhook(
         db,
         {
           event: 'manual.reduce',
           job,
           pendingLogsCount: Number(pendingRow?.cnt ?? 0),
-          publicUrl: resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env)),
+          publicUrl: resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env), user.id),
           nowIso: timeCtx.iso,
         },
-        { fetchFn: opts.fetchFn },
+        { userId: user.id, fetchFn: opts.fetchFn },
       );
-      opts.events?.emit('logs');
-      opts.events?.emit('jobs', { jobId: job.id, jobType: 'reduce' });
-      opts.events?.emit('dashboard');
+      opts.events?.emit(user.id, 'logs');
+      opts.events?.emit(user.id, 'jobs', { jobId: job.id, jobType: 'reduce' });
+      opts.events?.emit(user.id, 'dashboard');
       return c.json({
         ok: true,
         mode: 'external',
@@ -137,20 +145,21 @@ export function createTaskRoutes(
       });
     }
 
-    const problem = configProblem(getActiveAiEndpoint(db));
+    const problem = configProblem(getActiveAiEndpoint(db, user.id));
     if (problem) {
       return c.json({ error: problem }, 400);
     }
 
     try {
-      const updated = await queue.enqueue('task-breakdown', () =>
+      const updated = await queue.enqueueForUser(user.id, 'task-breakdown', () =>
         runTaskBreakdown(db, taskId, {
+          userId: user.id,
           tz: opts.tz,
           llmCaller: opts.llmCaller,
         }),
       );
-      opts.events?.emit('logs');
-      opts.events?.emit('dashboard');
+      opts.events?.emit(user.id, 'logs');
+      opts.events?.emit(user.id, 'dashboard');
       return c.json({
         ok: true,
         mode: 'api',

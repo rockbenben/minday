@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { allocateTaskId, ensureBootstrapSettings, openDb, setSetting } from '../src/server/db.js';
+import {
+  DEFAULT_USER_ID,
+  allocateTaskId,
+  ensureBootstrapSettings,
+  getUserSetting,
+  openDb,
+  setSetting,
+  setUserSetting,
+} from '../src/server/db.js';
 import { AiJobQueue } from '../src/server/ai/queue.js';
 import { runReducerBatch } from '../src/server/ai/reducer.js';
 import { saveAiConfig } from '../src/server/ai/settings.js';
@@ -102,10 +110,8 @@ describe('Patch Ops reducer', () => {
     };
     expect(mem.content).toBe('最近两周在准备考驾照');
 
-    const briefAt = db.prepare("SELECT value FROM settings WHERE key = 'daily_brief_at'").get() as {
-      value: string;
-    };
-    expect(briefAt.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    const briefAt = getUserSetting(db, DEFAULT_USER_ID, 'daily_brief_at');
+    expect(briefAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
 
     // Second batch: snooze t_101 and verify retry on initial invalid JSON
     const id5 = Number(insertLog.run('合同推迟到下周再说').lastInsertRowid);
@@ -145,10 +151,8 @@ describe('Patch Ops reducer', () => {
         }),
     });
     expect(res3.processed).toBe(1);
-    const clearedBriefAt = db
-      .prepare("SELECT value FROM settings WHERE key = 'daily_brief_at'")
-      .get() as { value: string };
-    expect(clearedBriefAt.value).toBe('');
+    const clearedBriefAt = getUserSetting(db, DEFAULT_USER_ID, 'daily_brief_at');
+    expect(clearedBriefAt).toBe('');
 
     db.close();
   });
@@ -169,7 +173,7 @@ describe('Patch Ops reducer', () => {
     const id3b = Number(insertLog.run(shortMemory).lastInsertRowid);
 
     // Seed an existing daily_brief to ensure omitting daily_brief preserves it
-    setSetting(db, 'daily_brief', '先完成报销与重点跟进');
+    setUserSetting(db, DEFAULT_USER_ID, 'daily_brief', '先完成报销与重点跟进');
 
     const res1 = await runReducerBatch(db, {
       tz: 'Asia/Shanghai',
@@ -214,10 +218,8 @@ describe('Patch Ops reducer', () => {
     expect(t102.is_focus).toBe(0);
 
     // Omitting daily_brief preserves existing brief
-    const briefRow = db
-      .prepare("SELECT value FROM settings WHERE key = 'daily_brief'")
-      .get() as { value: string };
-    expect(briefRow.value).toBe('先完成报销与重点跟进');
+    const briefRow = getUserSetting(db, DEFAULT_USER_ID, 'daily_brief');
+    expect(briefRow).toBe('先完成报销与重点跟进');
 
     // add_memory ai_summary includes preview truncated at 60 chars with ellipsis
     const memLog = db

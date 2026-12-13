@@ -12,7 +12,12 @@ import { runReview } from '../src/server/ai/reviewer.js';
 import { saveAiConfig, saveAiMode } from '../src/server/ai/settings.js';
 import { createApp } from '../src/server/app.js';
 import { CronManager } from '../src/server/cron.js';
-import { ensureBootstrapSettings, getSetting, openDb } from '../src/server/db.js';
+import {
+  DEFAULT_USER_ID,
+  ensureBootstrapSettings,
+  getUserApiToken,
+  openDb,
+} from '../src/server/db.js';
 import { EventHub } from '../src/server/events.js';
 import { detectLanUrls, isDockerBridgeIp } from '../src/server/network.js';
 
@@ -68,7 +73,7 @@ function setupExternalApp(opts: {
     },
   });
 
-  const apiToken = getSetting(db, 'api_token')!;
+  const apiToken = getUserApiToken(db, DEFAULT_USER_ID);
   return {
     db,
     queue,
@@ -641,7 +646,7 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     const text1 = decoder.decode(firstChunk.value);
     expect(text1).toContain('event: connected');
 
-    ctx.events.emit('dashboard', { source: 'test' });
+    ctx.events.emit(DEFAULT_USER_ID, 'dashboard', { source: 'test' });
     const secondChunk = await reader.read();
     const text2 = decoder.decode(secondChunk.value);
     expect(text2).toContain('event: dashboard');

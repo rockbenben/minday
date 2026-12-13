@@ -147,13 +147,16 @@ PRAGMA foreign_keys = ON;
 
 ### 4.5 `settings`（系统配置与动态元信息）
 
-键值对表（`key TEXT PK, value TEXT NOT NULL`），存放：
+键值对表（`key TEXT PK, value TEXT NOT NULL`），存放全局配置：
 
-* **AI 多厂商配置**：`ai_config`（JSON 字符串，含 `activeProviderId`、`showCodingPlans`、`endpoints` 字典）
-* **调度配置**：`cron_morning`（默认 `0 9 * * *`）, `cron_evening`（默认 `0 21 * * *`）, `cron_salvage`（默认 `0 20 */3 * *`）
-* **可选单向提醒钩子**：`push_config`（JSON 字符串，可选填 `barkUrl`、`webhookUrl`、`telegramBotToken` + `telegramChatId`）
-* **外部 Agent 与运行模式**：`external_agent_config`（JSON：`webhookUrl` / `webhookSecret` / `publicUrl`）、`ai_mode`（`api` / `external`）
-* **内部状态与鉴权**：`daily_brief`（一句话全局摘要）、`daily_brief_at`（摘要生成时间）、`api_token`（外部快捷捕获 Token，首次启动自动生成随机 32 字节 hex）、`cookie_secret`（未配环境变量时首次启动自动生成并持久化）、`next_task_seq`（任务短 ID 序列）、`last_agent_seen_at` / `last_agent_name`（外部 Agent 最近活跃记录）
+* **系统统一 AI 多厂商配置**：`ai_config`（JSON 字符串，含 `activeProviderId`、`showCodingPlans`、`endpoints` 字典，由管理端维护；`aiConfigSource = 'system'` 的用户共用该端点且不回传密钥/地址）
+* **全局开关与内部状态**：`allow_registration`（`'0'` / `'1'`）、`cookie_secret`、`next_task_seq`（任务短 ID 序列，全局递增保证 `tasks.id` 唯一）、`seeded_app_password_sha256`、`api_token_env_seeded`
+
+### 4.6 多用户与隔离（`users`、`user_settings` 与 `user_id`）
+
+* **`users`**：`id`（`1` 为自动初始化的默认管理员 `admin`，密码由 `APP_PASSWORD` 播种；无密码模式自动以 `admin` 进入）、`username`（大小写不敏感唯一）、`display_name`、`role`（`admin` / `user`）、`password_hash`（`scrypt` 哈希）、`api_token`（每用户独立 Bearer Token）、`token_version`（改密/停用立即失效旧会话）、`disabled`。
+* **`user_settings`**：按 `(user_id, key)` 存储个人配置：`ai_mode`（`api` / `external`）、`ai_config_source`（`system` / `custom`，默认 `system`）、`ai_config`（个人自定义 AI 槽位）、`cron_morning` / `cron_evening` / `cron_salvage`、`push_config`、`external_agent_config`、`daily_brief`、`daily_brief_at`、`last_agent_seen_at` / `last_agent_name`。
+* **业务表隔离**：`raw_logs`、`tasks`、`memory_notes`、`reviews`、`agent_jobs` 均带 `user_id NOT NULL DEFAULT 1` 与用户复合索引，所有读写、AI 串行队列（`AiJobQueue` 按用户隔离防抖与串行执行）、定时调度（`CronManager` 按用户管理 Cron）、SSE 事件（`EventHub` 按用户投递）与外部 Agent / MCP 接口均按当前登录用户或 Bearer Token 严格隔离。
 
 ---
 
@@ -328,7 +331,9 @@ export const ReviewerResponseSchema = z.object({
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
 | `GET /api/health` | 免鉴权 | Docker `HEALTHCHECK` 探针，返回 `{ ok: true, time }` |
-| `POST /api/auth/login` / `logout` / `GET /api/auth/me` | 公开 / Cookie | 单用户密码登录（带限流）、登出与登录态检查 |
+| `POST /api/auth/login` / `register` / `logout` / `password` / `GET /api/auth/me` | 公开 / Cookie | 多用户登录（省略 `username` 默认 `admin`，带限流）、可选自助注册、登出、自助改密与登录态检查 |
+| `GET / PUT /api/admin/settings`、`POST /api/admin/ai/test` | Admin Cookie | 管理端配置系统统一 AI 接口与自助注册开关 |
+| `GET / POST /api/admin/users`、`PUT / DELETE /api/admin/users/:id` | Admin Cookie | 管理端用户列表、创建用户、重置密码、切换角色、停用/启用与删除用户 |
 | `POST /api/logs` | Cookie 或 Bearer | 追加原始日志并触发 4 秒防抖整理（非空、10,000 字上限；`source` 区分 `web` / `api` / `agent`） |
 | `GET /api/logs?limit=50&offset=0&q=&from=&to=&status=` | Cookie 或 Bearer | 分页、关键词与日期/状态筛选原始记录流 |
 | `GET /api/dashboard` | Cookie 或 Bearer | 惰性唤醒过期 `snoozed` 后一次性返回 `daily_brief`、未读简报、焦点/打捞/活跃/归档任务及 `sync_state` |

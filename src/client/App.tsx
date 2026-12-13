@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ConfigProvider, message, theme } from 'antd';
 import { RollbackOutlined } from '@ant-design/icons';
 import { api, ApiError, setUnauthorizedHandler } from './api.js';
+import { AdminDrawer } from './components/AdminDrawer.js';
 import { BrandMark } from './components/BrandMark.js';
 import { CaptureBox } from './components/CaptureBox.js';
 import { FocusSection } from './components/FocusSection.js';
@@ -11,7 +12,13 @@ import { ReviewBanner, ReviewDrawer } from './components/ReviewBanner.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
 import { TaskList } from './components/TaskList.js';
 import { ZombieSection } from './components/ZombieSection.js';
-import type { DashboardResponse, TaskAction, TaskItem, TaskStep } from '../shared/types.js';
+import type {
+  AuthUser,
+  DashboardResponse,
+  TaskAction,
+  TaskItem,
+  TaskStep,
+} from '../shared/types.js';
 
 const ACTION_LABEL: Record<TaskAction, string> = {
   complete: '已完成',
@@ -26,10 +33,14 @@ const ACTION_LABEL: Record<TaskAction, string> = {
 
 function Workbench() {
   const [authState, setAuthState] = useState<'checking' | 'login' | 'offline' | 'ready'>('checking');
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authRequired, setAuthRequired] = useState(true);
+  const [allowRegistration, setAllowRegistration] = useState(false);
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [capturePrefill, setCapturePrefill] = useState<{ text: string; seq: number } | null>(
     null,
   );
@@ -76,10 +87,14 @@ function Workbench() {
     void api
       .getMe()
       .then((me) => {
+        setAuthRequired(me.authRequired);
+        setAllowRegistration(me.allowRegistration);
         if (me.authenticated || !me.authRequired) {
+          setCurrentUser(me.user);
           setAuthState('ready');
           void fetchDashboard();
         } else {
+          setCurrentUser(null);
           setAuthState('login');
         }
       })
@@ -91,7 +106,12 @@ function Workbench() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setAuthState('login');
+      setCurrentUser(null);
       setDashboard(null);
+      setSettingsOpen(false);
+      setAdminOpen(false);
+      setLogsOpen(false);
+      setReviewsOpen(false);
     });
     checkAuth();
     return () => {
@@ -165,7 +185,7 @@ function Workbench() {
       if (refreshTimer) clearTimeout(refreshTimer);
       es?.close();
     };
-  }, [authState, fetchDashboard]);
+  }, [authState, currentUser?.id, fetchDashboard]);
 
   const handleSubmitLog = async (content: string): Promise<boolean> => {
     try {
@@ -322,9 +342,14 @@ function Workbench() {
   if (authState === 'login') {
     return (
       <LoginView
-        onSuccess={() => {
+        allowRegistration={allowRegistration}
+        onSuccess={(user) => {
+          setCurrentUser(user ?? null);
           setAuthState('ready');
           void fetchDashboard();
+          if (!user) {
+            checkAuth();
+          }
         }}
       />
     );
@@ -358,12 +383,14 @@ function Workbench() {
         <CaptureBox
           syncState={syncState}
           syncing={syncing}
+          currentUser={currentUser}
           prefill={capturePrefill}
           onSubmitLog={handleSubmitLog}
           onSyncNow={handleSyncNow}
           onOpenReviews={() => setReviewsOpen(true)}
           onOpenLogs={() => setLogsOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenAdmin={() => setAdminOpen(true)}
         />
 
         {dashboard?.unread_review && (
@@ -466,12 +493,38 @@ function Workbench() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={() => void fetchDashboard()}
+        onOpenAdmin={() => setAdminOpen(true)}
+        onPasswordChanged={() => checkAuth()}
         onLoggedOut={() => {
           setSettingsOpen(false);
-          setAuthState('login');
+          setAdminOpen(false);
+          setLogsOpen(false);
+          setReviewsOpen(false);
+          setCurrentUser(null);
           setDashboard(null);
+          setAuthState('login');
+          void api
+            .getMe()
+            .then((me) => {
+              setAuthRequired(me.authRequired);
+              setAllowRegistration(me.allowRegistration);
+            })
+            .catch(() => undefined);
         }}
       />
+
+      {currentUser?.role === 'admin' && (
+        <AdminDrawer
+          open={adminOpen}
+          currentUser={currentUser}
+          authRequired={authRequired}
+          onClose={() => setAdminOpen(false)}
+          onSystemSettingsSaved={() => {
+            void fetchDashboard();
+            checkAuth();
+          }}
+        />
+      )}
     </div>
   );
 }

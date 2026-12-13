@@ -5,7 +5,7 @@ import {
   type TaskBreakdownResponse,
   type TaskItem,
 } from '../../shared/types.js';
-import { MAX_ACTIVE_MEMORIES, inTransaction } from '../db.js';
+import { DEFAULT_USER_ID, MAX_ACTIVE_MEMORIES, inTransaction } from '../db.js';
 import { getTaskById, normalizeCategory, normalizeStepInputs } from '../taskUtils.js';
 import { getTimeContext } from '../time.js';
 import { TASK_BREAKDOWN_SYSTEM_PROMPT } from './prompts.js';
@@ -19,6 +19,7 @@ import type { LlmCaller } from './reducer.js';
 import { configProblem, getActiveAiEndpoint } from './settings.js';
 
 export interface BreakdownRunOptions extends CallLlmOptions {
+  userId?: number;
   tz?: string;
   llmCaller?: LlmCaller;
 }
@@ -35,13 +36,14 @@ export async function runTaskBreakdown(
   taskId: string,
   opts: BreakdownRunOptions = {},
 ): Promise<TaskItem> {
-  const endpoint = getActiveAiEndpoint(db);
+  const userId = opts.userId ?? DEFAULT_USER_ID;
+  const endpoint = getActiveAiEndpoint(db, userId);
   const bad = configProblem(endpoint);
   if (bad) {
     throw new Error(bad);
   }
 
-  const existing = getTaskById(db, taskId);
+  const existing = getTaskById(db, taskId, userId);
   if (!existing) {
     throw new TaskNotFoundError(taskId);
   }
@@ -49,9 +51,9 @@ export async function runTaskBreakdown(
   const timeCtx = getTimeContext(opts.tz);
   const memories = db
     .prepare(
-      `SELECT id, content FROM memory_notes WHERE active = 1 ORDER BY id DESC LIMIT ?`,
+      `SELECT id, content FROM memory_notes WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT ?`,
     )
-    .all(MAX_ACTIVE_MEMORIES) as Array<{ id: number; content: string }>;
+    .all(userId, MAX_ACTIVE_MEMORIES) as Array<{ id: number; content: string }>;
 
   const userPayload = [
     timeCtx.promptLine,
@@ -89,26 +91,28 @@ export async function runTaskBreakdown(
            analysis = ?,
            steps_json = ?,
            updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND user_id = ?`,
     ).run(
       nextCategory,
       nextAnalysis,
       JSON.stringify(nextSteps),
       timeCtx.iso,
       existing.id,
+      userId,
     );
 
     db.prepare(
-      `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-       VALUES (?, 'agent', 'processed', ?, NULL, ?)`,
+      `INSERT INTO raw_logs (user_id, content, source, process_status, ai_summary, error_detail, created_at)
+       VALUES (?, ?, 'agent', 'processed', ?, NULL, ?)`,
     ).run(
+      userId,
       `[AI 拆解] ${existing.title}`,
       `AI 拆解：${existing.title}（${nextSteps.length} 步）`,
       timeCtx.iso,
     );
   });
 
-  const updated = getTaskById(db, existing.id);
+  const updated = getTaskById(db, existing.id, userId);
   if (!updated) {
     throw new TaskNotFoundError(existing.id);
   }

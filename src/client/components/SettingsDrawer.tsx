@@ -18,13 +18,16 @@ import {
   CopyOutlined,
   DownloadOutlined,
   GithubOutlined,
+  KeyOutlined,
   LogoutOutlined,
   ReloadOutlined,
   RobotOutlined,
   SaveOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import type {
+  AiConfigSource,
   AiConfigStore,
   AiMode,
   ExternalAgentConfig,
@@ -45,6 +48,8 @@ interface SettingsDrawerProps {
   onClose: () => void;
   onSaved: () => void;
   onLoggedOut: () => void;
+  onOpenAdmin?: () => void;
+  onPasswordChanged?: () => void;
 }
 
 export function SettingsDrawer({
@@ -52,9 +57,12 @@ export function SettingsDrawer({
   onClose,
   onSaved,
   onLoggedOut,
+  onOpenAdmin,
+  onPasswordChanged,
 }: SettingsDrawerProps) {
   const [stored, setStored] = useState<SettingsResponse | null>(null);
   const [aiMode, setAiMode] = useState<AiMode>('api');
+  const [aiConfigSource, setAiConfigSource] = useState<AiConfigSource>('system');
   const [aiConfig, setAiConfig] = useState<AiConfigStore | null>(null);
   const [cronMorning, setCronMorning] = useState('0 9 * * *');
   const [cronEvening, setCronEvening] = useState('0 21 * * *');
@@ -85,6 +93,11 @@ export function SettingsDrawer({
     ok: boolean;
     message: string;
   } | null>(null);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [changingPwd, setChangingPwd] = useState(false);
   const [msgApi, contextHolder] = message.useMessage();
 
   const load = async () => {
@@ -92,6 +105,7 @@ export function SettingsDrawer({
       const res = await api.getSettings();
       setStored(res);
       setAiMode(res.aiMode);
+      setAiConfigSource(res.aiConfigSource);
       setAiConfig(res.aiConfig);
       setCronMorning(res.cronMorning);
       setCronEvening(res.cronEvening);
@@ -125,6 +139,7 @@ export function SettingsDrawer({
     try {
       const updated = await api.updateSettings({
         aiMode,
+        aiConfigSource,
         aiConfig,
         cronMorning,
         cronEvening,
@@ -134,6 +149,7 @@ export function SettingsDrawer({
       });
       setStored(updated);
       setAiMode(updated.aiMode);
+      setAiConfigSource(updated.aiConfigSource);
       setAiConfig(updated.aiConfig);
       setCronMorning(updated.cronMorning);
       setCronEvening(updated.cronEvening);
@@ -202,10 +218,40 @@ export function SettingsDrawer({
     }
   };
 
+  const handleChangePassword = async () => {
+    if (!newPwd) {
+      msgApi.warning('请输入新密码');
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      msgApi.warning('两次输入的新密码不一致');
+      return;
+    }
+    setChangingPwd(true);
+    try {
+      await api.changePassword({
+        currentPassword: currentPwd || undefined,
+        newPassword: newPwd,
+      });
+      setPwdOpen(false);
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      msgApi.success('密码已更新');
+      await load();
+      onPasswordChanged?.();
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    } finally {
+      setChangingPwd(false);
+    }
+  };
+
   const isDirty = Boolean(
     stored &&
       aiConfig &&
       (aiMode !== stored.aiMode ||
+        aiConfigSource !== stored.aiConfigSource ||
         cronMorning !== stored.cronMorning ||
         cronEvening !== stored.cronEvening ||
         cronSalvage !== stored.cronSalvage ||
@@ -334,12 +380,62 @@ export function SettingsDrawer({
 
           {aiMode === 'api' && (
             <>
-              <AiSettingsSection
-                draft={aiConfig}
-                stored={stored.aiConfig}
-                inDocker={stored.inDocker}
-                onChange={setAiConfig}
-              />
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-medium text-zinc-200">AI 接口来源</div>
+                  <Radio.Group
+                    size="small"
+                    value={aiConfigSource}
+                    onChange={(e) => setAiConfigSource(e.target.value as AiConfigSource)}
+                    optionType="button"
+                    options={[
+                      { label: '使用系统统一 AI', value: 'system' },
+                      { label: '自定义 AI 接口', value: 'custom' },
+                    ]}
+                  />
+                </div>
+
+                {aiConfigSource === 'system' ? (
+                  <Alert
+                    type={stored.systemAiSummary.configured ? 'success' : 'warning'}
+                    showIcon
+                    title={
+                      stored.systemAiSummary.configured
+                        ? `当前使用系统统一 AI：${stored.systemAiSummary.providerLabel}${stored.systemAiSummary.model ? ` · ${stored.systemAiSummary.model}` : ''}`
+                        : '管理员尚未配置系统统一 AI'
+                    }
+                    description={
+                      <div className="flex flex-wrap items-center justify-between gap-2 mt-1">
+                        <span className="text-xs">
+                          {stored.systemAiSummary.configured
+                            ? '由管理员统一维护模型与密钥，你也可以随时切换为「自定义 AI 接口」使用自己的 Key。'
+                            : '请联系管理员在管理端配置统一 AI，或切换为「自定义 AI 接口」填写你自己的 API Key。'}
+                        </span>
+                        {stored.user.role === 'admin' && onOpenAdmin && (
+                          <Button
+                            size="small"
+                            icon={<SettingOutlined />}
+                            onClick={() => {
+                              onClose();
+                              onOpenAdmin();
+                            }}
+                          >
+                            去管理端配置统一 AI
+                          </Button>
+                        )}
+                      </div>
+                    }
+                  />
+                ) : (
+                  <AiSettingsSection
+                    title="个人自定义 AI 服务商"
+                    draft={aiConfig}
+                    stored={stored.aiConfig}
+                    inDocker={stored.inDocker}
+                    onChange={setAiConfig}
+                  />
+                )}
+              </div>
               <Divider className="!my-4" />
             </>
           )}
@@ -722,6 +818,33 @@ export function SettingsDrawer({
 
           <Divider className="!my-4" />
 
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/40 px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-zinc-200">
+                当前账号：{stored.user.displayName}
+              </span>
+              <span className="text-xs text-zinc-500 font-mono">@{stored.user.username}</span>
+              <Tag
+                color={stored.user.role === 'admin' ? 'emerald' : 'default'}
+                className="!m-0 text-[11px]"
+              >
+                {stored.user.role === 'admin' ? '管理员' : '普通用户'}
+              </Tag>
+            </div>
+            <Button
+              size="small"
+              icon={<KeyOutlined />}
+              onClick={() => {
+                setCurrentPwd('');
+                setNewPwd('');
+                setConfirmPwd('');
+                setPwdOpen(true);
+              }}
+            >
+              {stored.authRequired ? '修改密码' : '设置密码'}
+            </Button>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
             <div className="flex items-center gap-2">
               <BrandMark size={16} />
@@ -795,6 +918,48 @@ export function SettingsDrawer({
       >
         <div className="text-xs text-zinc-400">
           你修改的设置尚未保存，关闭后这些改动将会丢失。
+        </div>
+      </Modal>
+
+      <Modal
+        title={stored?.authRequired ? '修改登录密码' : '设置登录密码'}
+        open={pwdOpen}
+        onCancel={() => setPwdOpen(false)}
+        okText="确认更新"
+        cancelText="取消"
+        confirmLoading={changingPwd}
+        onOk={() => void handleChangePassword()}
+      >
+        <div className="space-y-3 pt-1" data-form-type="other">
+          {stored?.authRequired && (
+            <div>
+              <div className="mb-1 text-xs text-zinc-400">当前密码</div>
+              <SecretInput
+                name="minday-self-current-pwd"
+                value={currentPwd}
+                onChange={(e) => setCurrentPwd(e.target.value)}
+                placeholder="输入当前密码"
+              />
+            </div>
+          )}
+          <div>
+            <div className="mb-1 text-xs text-zinc-400">新密码（至少 6 位）</div>
+            <SecretInput
+              name="minday-self-new-pwd"
+              value={newPwd}
+              onChange={(e) => setNewPwd(e.target.value)}
+              placeholder="输入新密码"
+            />
+          </div>
+          <div>
+            <div className="mb-1 text-xs text-zinc-400">确认新密码</div>
+            <SecretInput
+              name="minday-self-confirm-pwd"
+              value={confirmPwd}
+              onChange={(e) => setConfirmPwd(e.target.value)}
+              placeholder="再次输入新密码"
+            />
+          </div>
         </div>
       </Modal>
 

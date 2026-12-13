@@ -6,8 +6,10 @@ import { streamSSE } from 'hono/streaming';
 import { dispatchExternalAgentWebhook, enqueueAgentJob } from './agentJobs.js';
 import {
   LoginRateLimiter,
+  createAdminAuthMiddleware,
   createCaptureAuthMiddleware,
   createWebAuthMiddleware,
+  getAuthUser,
 } from './auth.js';
 import type { AiJobQueue } from './ai/queue.js';
 import type { LlmCaller } from './ai/reducer.js';
@@ -15,6 +17,7 @@ import { configProblem, getActiveAiEndpoint, readAiMode } from './ai/settings.js
 import type { CronManager } from './cron.js';
 import { EventHub } from './events.js';
 import { resolvePublicBaseUrl, resolveRequestOrigin } from './network.js';
+import { createAdminRoutes } from './routes/admin.js';
 import { createAgentRoutes } from './routes/agent.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
@@ -107,6 +110,7 @@ export function createApp(deps: AppDependencies): Hono {
 
   const requireWebAuth = createWebAuthMiddleware(deps.db, env);
   const requireCaptureAuth = createCaptureAuthMiddleware(deps.db, env);
+  const requireAdminAuth = createAdminAuthMiddleware();
 
   const allowedOrigins = (env.CORS_ORIGINS ?? '')
     .split(',')
@@ -159,7 +163,18 @@ export function createApp(deps: AppDependencies): Hono {
     return c.json({ ok: true, time: getTimeContext(tz).iso });
   });
 
-  app.route('/api/auth', createAuthRoutes(deps.db, env, limiter));
+  app.route('/api/auth', createAuthRoutes(deps.db, env, limiter, { cron: deps.cron, tz }));
+
+  app.use('/api/admin/*', requireWebAuth, requireAdminAuth);
+  app.use('/api/admin', requireWebAuth, requireAdminAuth);
+  app.route(
+    '/api/admin',
+    createAdminRoutes(deps.db, deps.queue, deps.cron, env, {
+      tz,
+      fetchFn: deps.fetchFn,
+      events,
+    }),
+  );
 
   const logRoutes = createLogRoutes(deps.db, deps.queue, env, tz, events);
   app.use('/api/logs', requireCaptureAuth);
@@ -205,12 +220,13 @@ export function createApp(deps: AppDependencies): Hono {
   );
 
   app.get('/api/events', requireCaptureAuth, (c) => {
+    const user = getAuthUser(c);
     c.header('X-Accel-Buffering', 'no');
     c.header('Cache-Control', 'no-cache, no-transform');
     return streamSSE(c, async (stream) => {
       await stream.writeSSE({
         event: 'connected',
-        data: JSON.stringify({ time: getTimeContext(tz).iso }),
+        data: JSON.stringify({ time: getTimeContext(tz).iso, userId: user.id }),
       });
 
       await new Promise<void>((resolve) => {
@@ -234,7 +250,7 @@ export function createApp(deps: AppDependencies): Hono {
           resolve();
         };
 
-        unsub = events.subscribe((evt) => {
+        unsub = events.subscribe(user.id, (evt) => {
           if (closed) return;
           void stream
             .writeSSE({
@@ -261,18 +277,20 @@ export function createApp(deps: AppDependencies): Hono {
   });
 
   app.post('/api/sync', requireWebAuth, async (c) => {
+    const user = getAuthUser(c);
     deps.db
       .prepare(
         `UPDATE raw_logs
          SET process_status = 'pending',
              error_detail = NULL
-         WHERE process_status = 'failed'`,
+         WHERE user_id = ? AND process_status = 'failed'`,
       )
-      .run();
+      .run(user.id);
 
-    if (readAiMode(deps.db) === 'external') {
+    if (readAiMode(deps.db, user.id) === 'external') {
       const timeCtx = getTimeContext(tz);
       const { job } = enqueueAgentJob(deps.db, {
+        userId: user.id,
         jobType: 'reduce',
         triggerSource: 'manual',
         nowIso: timeCtx.iso,
@@ -280,22 +298,27 @@ export function createApp(deps: AppDependencies): Hono {
       });
       const pendingRow = deps.db
         .prepare(
-          `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+          `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
         )
-        .get() as { cnt: number } | undefined;
+        .get(user.id) as { cnt: number } | undefined;
       const webhook = await dispatchExternalAgentWebhook(
         deps.db,
         {
           event: 'manual.reduce',
           job,
           pendingLogsCount: Number(pendingRow?.cnt ?? 0),
-          publicUrl: resolvePublicBaseUrl(deps.db, env, resolveRequestOrigin(c, env)),
+          publicUrl: resolvePublicBaseUrl(
+            deps.db,
+            env,
+            resolveRequestOrigin(c, env),
+            user.id,
+          ),
           nowIso: timeCtx.iso,
         },
-        { fetchFn: deps.fetchFn },
+        { userId: user.id, fetchFn: deps.fetchFn },
       );
-      events.emit('jobs', { jobId: job.id, jobType: 'reduce' });
-      events.emit('dashboard');
+      events.emit(user.id, 'jobs', { jobId: job.id, jobType: 'reduce' });
+      events.emit(user.id, 'dashboard');
       return c.json({
         ok: true,
         mode: 'external',
@@ -305,22 +328,24 @@ export function createApp(deps: AppDependencies): Hono {
       });
     }
 
-    const problem = configProblem(getActiveAiEndpoint(deps.db));
+    const problem = configProblem(getActiveAiEndpoint(deps.db, user.id));
     if (problem) {
       return c.json({ error: problem }, 400);
     }
 
     const beforeRow = deps.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'processed'`)
-      .get() as { cnt: number } | undefined;
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status = 'processed'`,
+      )
+      .get(user.id) as { cnt: number } | undefined;
     const processedBefore = Number(beforeRow?.cnt ?? 0);
 
-    events.emit('logs');
-    events.emit('dashboard');
+    events.emit(user.id, 'logs');
+    events.emit(user.id, 'dashboard');
 
-    await deps.queue.triggerReduceNow();
-    events.emit('logs');
-    events.emit('dashboard');
+    await deps.queue.triggerReduceNow(user.id);
+    events.emit(user.id, 'logs');
+    events.emit(user.id, 'dashboard');
 
     const statusCounts = deps.db
       .prepare(
@@ -330,12 +355,13 @@ export function createApp(deps: AppDependencies): Hono {
            SUM(CASE WHEN process_status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
            (SELECT error_detail
             FROM raw_logs
-            WHERE process_status = 'failed'
+            WHERE user_id = ? AND process_status = 'failed'
             ORDER BY id DESC
             LIMIT 1) AS last_error
-         FROM raw_logs`,
+         FROM raw_logs
+         WHERE user_id = ?`,
       )
-      .get() as
+      .get(user.id, user.id) as
       | {
           processed_count: number | null;
           pending_count: number | null;

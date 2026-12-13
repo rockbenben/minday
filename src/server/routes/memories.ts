@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
+import { getAuthUser } from '../auth.js';
 import { MAX_ACTIVE_MEMORIES, parsePositiveIntId, setMemoryActive } from '../db.js';
 import type { EventHub } from '../events.js';
 
@@ -19,23 +20,24 @@ export function createMemoryRoutes(db: DatabaseSync, events?: EventHub): Hono {
   const app = new Hono();
 
   app.get('/', (c) => {
+    const user = getAuthUser(c);
     const includeArchived = c.req.query('include_archived') === '1';
     const rows = db
       .prepare(
         `SELECT id, content, source_log_id, active, created_at
          FROM memory_notes
-         ${includeArchived ? '' : 'WHERE active = 1'}
+         WHERE user_id = ?${includeArchived ? '' : ' AND active = 1'}
          ORDER BY active DESC, id DESC
          LIMIT 100`,
       )
-      .all() as unknown as MemoryRow[];
+      .all(user.id) as unknown as MemoryRow[];
     return c.json({ memories: rows.map((row) => ({ ...row })) });
   });
 
-  const handleToggle = (rawId: string, active: 0 | 1) => {
+  const handleToggle = (rawId: string, active: 0 | 1, userId: number) => {
     const id = parsePositiveIntId(rawId);
     if (id === null) return { status: 400 as const, body: { error: '无效的记忆 ID' } };
-    const result = setMemoryActive(db, id, active);
+    const result = setMemoryActive(db, id, active, userId);
     if (!result.ok) {
       if (result.reason === 'limit_reached') {
         return {
@@ -45,17 +47,19 @@ export function createMemoryRoutes(db: DatabaseSync, events?: EventHub): Hono {
       }
       return { status: 404 as const, body: { error: '记忆不存在' } };
     }
-    events?.emit('dashboard');
+    events?.emit(userId, 'dashboard');
     return { status: 200 as const, body: { ok: true } };
   };
 
   app.post('/:id/archive', (c) => {
-    const res = handleToggle(c.req.param('id'), 0);
+    const user = getAuthUser(c);
+    const res = handleToggle(c.req.param('id'), 0, user.id);
     return c.json(res.body, res.status);
   });
 
   app.post('/:id/restore', (c) => {
-    const res = handleToggle(c.req.param('id'), 1);
+    const user = getAuthUser(c);
+    const res = handleToggle(c.req.param('id'), 1, user.id);
     return c.json(res.body, res.status);
   });
 

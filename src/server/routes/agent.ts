@@ -24,6 +24,7 @@ import {
 } from '../agentService.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import { readAiMode } from '../ai/settings.js';
+import { getAuthUser } from '../auth.js';
 import type { CronManager } from '../cron.js';
 import { MAX_ACTIVE_MEMORIES, parsePositiveIntId, setMemoryActive } from '../db.js';
 import type { EventHub } from '../events.js';
@@ -45,14 +46,26 @@ export function createAgentRoutes(
   const app = new Hono();
 
   app.get('/guide', (c) => {
-    const baseUrl = resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env));
+    const user = getAuthUser(c);
+    const baseUrl = resolvePublicBaseUrl(
+      db,
+      env,
+      resolveRequestOrigin(c, env),
+      user.id,
+    );
     return c.text(buildAgentGuideMarkdown(baseUrl), 200, {
       'content-type': 'text/markdown; charset=utf-8',
     });
   });
 
   app.get('/skill', (c) => {
-    const baseUrl = resolvePublicBaseUrl(db, env, resolveRequestOrigin(c, env));
+    const user = getAuthUser(c);
+    const baseUrl = resolvePublicBaseUrl(
+      db,
+      env,
+      resolveRequestOrigin(c, env),
+      user.id,
+    );
     return c.text(buildAgentSkillMarkdown(baseUrl), 200, {
       'content-type': 'text/markdown; charset=utf-8',
       'content-disposition': 'inline; filename="SKILL.md"',
@@ -60,21 +73,22 @@ export function createAgentRoutes(
   });
 
   app.get('/jobs', (c) => {
+    const user = getAuthUser(c);
     const timeCtx = getTimeContext(opts.tz);
     const agentName = c.req.header('x-agent-name')?.trim();
-    if (agentName) touchAgentSeen(db, timeCtx.iso, agentName);
-    else touchAgentSeen(db, timeCtx.iso);
+    if (agentName) touchAgentSeen(db, timeCtx.iso, agentName, user.id);
+    else touchAgentSeen(db, timeCtx.iso, undefined, user.id);
 
     const pendingRow = db
       .prepare(
-        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status IN ('pending', 'failed')`,
+        `SELECT COUNT(*) AS cnt FROM raw_logs WHERE user_id = ? AND process_status IN ('pending', 'failed')`,
       )
-      .get() as { cnt: number } | undefined;
+      .get(user.id) as { cnt: number } | undefined;
 
     return c.json({
-      ai_mode: readAiMode(db),
+      ai_mode: readAiMode(db, user.id),
       pending_logs_count: Number(pendingRow?.cnt ?? 0),
-      jobs: listOpenAgentJobs(db, timeCtx.iso),
+      jobs: listOpenAgentJobs(db, timeCtx.iso, user.id),
       time: {
         tz: timeCtx.tz,
         today: timeCtx.date,
@@ -84,6 +98,7 @@ export function createAgentRoutes(
   });
 
   app.post('/jobs/:id/claim', async (c) => {
+    const user = getAuthUser(c);
     const id = parsePositiveIntId(c.req.param('id'));
     if (id === null) {
       return c.json({ error: '无效的作业 ID' }, 400);
@@ -106,9 +121,9 @@ export function createAgentRoutes(
       c.req.header('x-agent-name')?.trim() ||
       'external-agent';
     const leaseSec = typeof body.lease_seconds === 'number' ? body.lease_seconds : 300;
-    touchAgentSeen(db, timeCtx.iso, agentName);
+    touchAgentSeen(db, timeCtx.iso, agentName, user.id);
 
-    const res = claimAgentJob(db, id, agentName, leaseSec, timeCtx.iso);
+    const res = claimAgentJob(db, id, agentName, leaseSec, timeCtx.iso, user.id);
     if (!res.ok) {
       return c.json(
         {
@@ -118,28 +133,30 @@ export function createAgentRoutes(
         res.reason === 'not_found' ? 404 : 409,
       );
     }
-    opts.events?.emit('jobs', { jobId: id });
-    opts.events?.emit('dashboard');
+    opts.events?.emit(user.id, 'jobs', { jobId: id });
+    opts.events?.emit(user.id, 'dashboard');
     return c.json({ ok: true, job: res.job });
   });
 
   app.post('/jobs/:id/complete', (c) => {
+    const user = getAuthUser(c);
     const id = parsePositiveIntId(c.req.param('id'));
     if (id === null) {
       return c.json({ error: '无效的作业 ID' }, 400);
     }
     const timeCtx = getTimeContext(opts.tz);
-    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'));
-    const job = completeAgentJob(db, id, timeCtx.iso);
+    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'), user.id);
+    const job = completeAgentJob(db, id, timeCtx.iso, user.id);
     if (!job) {
       return c.json({ error: '作业不存在' }, 404);
     }
-    opts.events?.emit('jobs', { jobId: id });
-    opts.events?.emit('dashboard');
+    opts.events?.emit(user.id, 'jobs', { jobId: id });
+    opts.events?.emit(user.id, 'dashboard');
     return c.json({ ok: true, job });
   });
 
   app.post('/jobs/:id/fail', async (c) => {
+    const user = getAuthUser(c);
     const id = parsePositiveIntId(c.req.param('id'));
     if (id === null) {
       return c.json({ error: '无效的作业 ID' }, 400);
@@ -156,21 +173,22 @@ export function createAgentRoutes(
       return c.json({ error: '请求体必须是 JSON' }, 400);
     }
     const timeCtx = getTimeContext(opts.tz);
-    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'));
+    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'), user.id);
     const detail =
       typeof body.error_detail === 'string' && body.error_detail.trim()
         ? body.error_detail.trim()
         : '外部 Agent 处理失败';
-    const job = failAgentJob(db, id, detail, timeCtx.iso);
+    const job = failAgentJob(db, id, detail, timeCtx.iso, user.id);
     if (!job) {
       return c.json({ error: '作业不存在' }, 404);
     }
-    opts.events?.emit('jobs', { jobId: id });
-    opts.events?.emit('dashboard');
+    opts.events?.emit(user.id, 'jobs', { jobId: id });
+    opts.events?.emit(user.id, 'dashboard');
     return c.json({ ok: true, job });
   });
 
   app.get('/context', (c) => {
+    const user = getAuthUser(c);
     const fromRaw = c.req.query('from')?.trim();
     const toRaw = c.req.query('to')?.trim();
     if (fromRaw && !DateStrSchema.safeParse(fromRaw).success) {
@@ -184,10 +202,11 @@ export function createAgentRoutes(
     const includeArchived = c.req.query('include_archived') === '1';
 
     const timeCtx = getTimeContext(opts.tz);
-    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'));
+    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'), user.id);
 
     return c.json(
       getAgentContextData(db, {
+        userId: user.id,
         tz: opts.tz,
         from: fromRaw || undefined,
         to: toRaw || undefined,
@@ -198,6 +217,7 @@ export function createAgentRoutes(
   });
 
   app.post('/patch', async (c) => {
+    const user = getAuthUser(c);
     let body: unknown;
     try {
       body = await c.req.json();
@@ -214,6 +234,7 @@ export function createAgentRoutes(
     }
 
     const result = await applyAgentPatch(db, queue, parsed.data, {
+      userId: user.id,
       tz: opts.tz,
       events: opts.events,
       agentName: c.req.header('x-agent-name')?.trim(),
@@ -223,6 +244,7 @@ export function createAgentRoutes(
   });
 
   app.post('/review', async (c) => {
+    const user = getAuthUser(c);
     let body: unknown;
     try {
       body = await c.req.json();
@@ -239,6 +261,7 @@ export function createAgentRoutes(
     }
 
     const outcome = await publishAgentReview(db, queue, parsed.data, {
+      userId: user.id,
       tz: opts.tz,
       fetchFn: opts.fetchFn,
       events: opts.events,
@@ -254,29 +277,31 @@ export function createAgentRoutes(
   });
 
   app.get('/memories', (c) => {
+    const user = getAuthUser(c);
     const includeArchived = c.req.query('include_archived') === '1';
     const timeCtx = getTimeContext(opts.tz);
-    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'));
+    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'), user.id);
     const rows = db
       .prepare(
         `SELECT id, content, source_log_id, active, created_at
          FROM memory_notes
-         ${includeArchived ? '' : 'WHERE active = 1'}
+         WHERE user_id = ?${includeArchived ? '' : ' AND active = 1'}
          ORDER BY id DESC
          LIMIT 50`,
       )
-      .all() as Array<Record<string, unknown>>;
+      .all(user.id) as Array<Record<string, unknown>>;
     return c.json({ memories: rows.map((r) => ({ ...r })) });
   });
 
   const handleMemoryToggle = (
     rawId: string,
     active: 0 | 1,
+    userId: number,
     agentName?: string,
   ) => {
     const id = parsePositiveIntId(rawId);
     if (id === null) return { status: 400 as const, body: { error: '无效的记忆 ID' } };
-    const result = setMemoryActive(db, id, active);
+    const result = setMemoryActive(db, id, active, userId);
     if (!result.ok) {
       if (result.reason === 'limit_reached') {
         return {
@@ -287,28 +312,32 @@ export function createAgentRoutes(
       return { status: 404 as const, body: { error: '记忆不存在' } };
     }
     const timeCtx = getTimeContext(opts.tz);
-    touchAgentSeen(db, timeCtx.iso, agentName);
-    opts.events?.emit('dashboard');
+    touchAgentSeen(db, timeCtx.iso, agentName, userId);
+    opts.events?.emit(userId, 'dashboard');
     return { status: 200 as const, body: { ok: true } };
   };
 
   app.post('/memories/:id/archive', (c) => {
-    const res = handleMemoryToggle(c.req.param('id'), 0, c.req.header('x-agent-name'));
+    const user = getAuthUser(c);
+    const res = handleMemoryToggle(c.req.param('id'), 0, user.id, c.req.header('x-agent-name'));
     return c.json(res.body, res.status);
   });
 
   app.post('/memories/:id/restore', (c) => {
-    const res = handleMemoryToggle(c.req.param('id'), 1, c.req.header('x-agent-name'));
+    const user = getAuthUser(c);
+    const res = handleMemoryToggle(c.req.param('id'), 1, user.id, c.req.header('x-agent-name'));
     return c.json(res.body, res.status);
   });
 
   app.get('/settings', (c) => {
+    const user = getAuthUser(c);
     const timeCtx = getTimeContext(opts.tz);
-    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'));
-    return c.json(getSafeAgentSettings(db, env, opts.tz));
+    touchAgentSeen(db, timeCtx.iso, c.req.header('x-agent-name'), user.id);
+    return c.json(getSafeAgentSettings(db, env, opts.tz, user.id));
   });
 
   app.put('/settings', async (c) => {
+    const user = getAuthUser(c);
     let body: unknown;
     try {
       body = await c.req.json();
@@ -333,6 +362,7 @@ export function createAgentRoutes(
         opts.tz,
         parsed.data,
         {
+          userId: user.id,
           events: opts.events,
           agentName: c.req.header('x-agent-name')?.trim(),
         },

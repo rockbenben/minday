@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { StepInput, TaskCategory, TaskItem, TaskStatus, TaskStep } from '../shared/types.js';
+import { DEFAULT_USER_ID } from './db.js';
 
 export const MAX_TASK_STEPS = 10;
 
@@ -24,8 +25,8 @@ export const TASK_SELECT_SQL = `
     t.created_at,
     t.updated_at
   FROM tasks t
-  LEFT JOIN raw_logs l ON l.id = t.source_log_id
-  LEFT JOIN tasks p ON p.id = t.parent_task_id
+  LEFT JOIN raw_logs l ON l.id = t.source_log_id AND l.user_id = t.user_id
+  LEFT JOIN tasks p ON p.id = t.parent_task_id AND p.user_id = t.user_id
 `;
 
 export function normalizeCategory(raw: unknown): TaskCategory {
@@ -120,26 +121,36 @@ export function hydrateTaskRow(row: Record<string, unknown>): TaskItem {
   };
 }
 
-export function getTaskById(db: DatabaseSync, taskId: string): TaskItem | null {
+export function getTaskById(
+  db: DatabaseSync,
+  taskId: string,
+  userId: number = DEFAULT_USER_ID,
+): TaskItem | null {
   const row = db
-    .prepare(`${TASK_SELECT_SQL} WHERE t.id = ?`)
-    .get(taskId) as Record<string, unknown> | undefined;
+    .prepare(`${TASK_SELECT_SQL} WHERE t.id = ? AND t.user_id = ?`)
+    .get(taskId, userId) as Record<string, unknown> | undefined;
   return row ? hydrateTaskRow(row) : null;
 }
 
 /** 准备把 targetTaskId 设为今日焦点前，若已有其他活跃焦点超过 2 条则顺位降出最末项，保证活跃焦点总数 <= 3。 */
-export function demoteExcessFocusTasks(db: DatabaseSync, targetTaskId: string): void {
+export function demoteExcessFocusTasks(
+  db: DatabaseSync,
+  targetTaskId: string,
+  userId: number = DEFAULT_USER_ID,
+): void {
   const otherFocus = db
     .prepare(
       `SELECT id FROM tasks
-       WHERE status = 'active' AND is_focus = 1 AND id != ?
+       WHERE user_id = ? AND status = 'active' AND is_focus = 1 AND id != ?
        ORDER BY due_date IS NULL ASC, due_date ASC, updated_at DESC`,
     )
-    .all(targetTaskId) as Array<{ id: string }>;
+    .all(userId, targetTaskId) as Array<{ id: string }>;
   if (otherFocus.length > 2) {
-    const demoteStmt = db.prepare('UPDATE tasks SET is_focus = 0 WHERE id = ?');
+    const demoteStmt = db.prepare(
+      'UPDATE tasks SET is_focus = 0 WHERE id = ? AND user_id = ?',
+    );
     for (const row of otherFocus.slice(2)) {
-      demoteStmt.run(row.id);
+      demoteStmt.run(row.id, userId);
     }
   }
 }

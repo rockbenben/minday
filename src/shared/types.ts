@@ -251,6 +251,58 @@ export type TaskBreakdownResponse = z.infer<typeof TaskBreakdownResponseSchema>;
 export type AiThinkingLevel = 'auto' | 'off' | 'low' | 'medium' | 'high';
 export type AiProtocol = 'openai' | 'anthropic';
 
+export const UserRoleSchema = z.enum(['admin', 'user']);
+export type UserRole = z.infer<typeof UserRoleSchema>;
+
+export const AiConfigSourceSchema = z.enum(['system', 'custom']);
+export type AiConfigSource = z.infer<typeof AiConfigSourceSchema>;
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  displayName: string;
+  role: UserRole;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  authRequired: boolean;
+  allowRegistration: boolean;
+  user: AuthUser | null;
+}
+
+export interface SystemAiSummary {
+  configured: boolean;
+  providerLabel: string;
+  model: string;
+}
+
+export interface AdminUserItem {
+  id: number;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  disabled: boolean;
+  aiMode: AiMode;
+  aiConfigSource: AiConfigSource;
+  taskCount: number;
+  logCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminSettingsResponse {
+  inDocker: boolean;
+  aiConfig: AiConfigStore;
+  systemAiSummary: SystemAiSummary;
+  allowRegistration: boolean;
+}
+
+export interface AdminSettingsUpdatePayload {
+  aiConfig?: AiConfigStore;
+  allowRegistration?: boolean;
+}
+
 export interface AiEndpoint {
   protocol: AiProtocol;
   baseUrl: string;
@@ -361,6 +413,8 @@ export interface DashboardResponse {
 export interface SettingsResponse {
   inDocker: boolean;
   aiMode: AiMode;
+  aiConfigSource: AiConfigSource;
+  systemAiSummary: SystemAiSummary;
   aiConfig: AiConfigStore;
   cronMorning: string;
   cronEvening: string;
@@ -370,10 +424,12 @@ export interface SettingsResponse {
   lanUrls: string[];
   apiToken: string;
   authRequired: boolean;
+  user: AuthUser;
 }
 
 export interface SettingsUpdatePayload {
   aiMode?: AiMode;
+  aiConfigSource?: AiConfigSource;
   aiConfig?: AiConfigStore;
   cronMorning?: string;
   cronEvening?: string;
