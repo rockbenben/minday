@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Tag } from 'antd';
+import { Button } from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
@@ -8,70 +8,53 @@ import {
   RollbackOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import type { TaskAction, TaskItem, TaskStatus, TaskStep } from '../../shared/types.js';
+import type { TaskAction, TaskItem, TaskStep } from '../../shared/types.js';
 import { copyToClipboard } from '../utils/clipboard.js';
 import { renderTextWithLinks } from '../utils/renderTextWithLinks.js';
 import { formatTaskMarkdown } from '../utils/taskMarkdown.js';
 
-const CHILD_BADGE: Record<TaskStatus, { text: string; color: string }> = {
-  active: { text: '待办', color: 'default' },
-  done: { text: '已完成', color: 'success' },
-  dropped: { text: '已放弃', color: 'default' },
-  snoozed: { text: '已延后', color: 'processing' },
-  ignored: { text: '误识别', color: 'default' },
-};
-
 export interface TaskDetailPanelProps {
   task: TaskItem;
-  derivedChildren: TaskItem[];
   isFocus: boolean;
   focusActionLoading?: boolean;
   breakingDown?: boolean;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onFollowUp?: (task: TaskItem) => void;
   onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
-  onPromoteStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
   onBreakdown?: (task: TaskItem) => Promise<void>;
   onCopied?: (ok: boolean) => void;
 }
 
 export function TaskDetailPanel({
   task,
-  derivedChildren,
   isFocus,
   focusActionLoading,
   breakingDown,
   onAction,
   onFollowUp,
   onToggleStep,
-  onPromoteStep,
   onBreakdown,
   onCopied,
 }: TaskDetailPanelProps) {
-  const [stepBusyKey, setStepBusyKey] = useState<string | null>(null);
+  const [stepBusyId, setStepBusyId] = useState<string | null>(null);
 
   const hasBreakdown = Boolean(task.analysis.trim() || task.steps.length > 0);
   const rawContext = task.context.trim();
   const rawSource = task.source_log_content?.trim() ?? '';
   const showSourceBox = Boolean(rawSource && rawSource !== rawContext);
 
-  const runStep = async (
-    step: TaskStep,
-    kind: 'toggle' | 'promote',
-    fn?: (t: TaskItem, s: TaskStep) => Promise<void>,
-  ) => {
-    if (!fn) return;
-    const key = `${step.id}:${kind}`;
-    setStepBusyKey(key);
+  const runToggleStep = async (step: TaskStep) => {
+    if (!onToggleStep) return;
+    setStepBusyId(step.id);
     try {
-      await fn(task, step);
+      await onToggleStep(task, step);
     } finally {
-      setStepBusyKey(null);
+      setStepBusyId(null);
     }
   };
 
   const handleCopy = async (el: HTMLElement | null) => {
-    const md = formatTaskMarkdown(task, derivedChildren);
+    const md = formatTaskMarkdown(task);
     const ok = await copyToClipboard(md, el);
     onCopied?.(ok);
   };
@@ -93,23 +76,24 @@ export function TaskDetailPanel({
             <span>
               执行步骤清单（{task.steps.filter((s) => s.done).length}/{task.steps.length}）
             </span>
-            <span>点击勾选，或将单步拎出到今日焦点</span>
+            <span>
+              {isFocus ? '点击勾选步骤进度' : '点击勾选进度 · 想今天推进可置顶今日焦点'}
+            </span>
           </div>
           <div className="space-y-1">
             {task.steps.map((step, idx) => {
-              const toggling = stepBusyKey === `${step.id}:toggle`;
-              const promoting = stepBusyKey === `${step.id}:promote`;
+              const toggling = stepBusyId === step.id;
               return (
                 <div
                   key={step.id}
-                  className="flex items-start justify-between gap-2 rounded-md px-1.5 py-1 hover:bg-zinc-800/40 transition-colors"
+                  className="flex items-start gap-2 rounded-md px-1.5 py-1 hover:bg-zinc-800/40 transition-colors"
                 >
                   <button
                     type="button"
                     role="checkbox"
                     aria-checked={step.done}
                     disabled={toggling || !onToggleStep}
-                    onClick={() => void runStep(step, 'toggle', onToggleStep)}
+                    onClick={() => void runToggleStep(step)}
                     className="min-w-0 flex-1 flex items-start gap-2 text-left bg-transparent border-0 p-0 cursor-pointer disabled:cursor-default"
                   >
                     <span
@@ -129,28 +113,6 @@ export function TaskDetailPanel({
                       {idx + 1}. {step.title}
                     </span>
                   </button>
-
-                  <div className="shrink-0 flex items-center">
-                    {step.promoted_task_id ? (
-                      <Tag color="green" className="!m-0 text-[10px]">
-                        已拎出
-                      </Tag>
-                    ) : (
-                      !step.done &&
-                      onPromoteStep && (
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<PushpinOutlined />}
-                          loading={promoting}
-                          onClick={() => void runStep(step, 'promote', onPromoteStep)}
-                          className="!h-5 !px-1.5 !text-[11px] text-zinc-400 hover:text-emerald-300"
-                        >
-                          拎出今天做
-                        </Button>
-                      )
-                    )}
-                  </div>
                 </div>
               );
             })}
@@ -171,41 +133,9 @@ export function TaskDetailPanel({
         !hasBreakdown &&
         !showSourceBox && (
           <div className="text-zinc-500">
-            暂无拆解与补充，可点下方「AI 拆解分析」生成可执行步骤，或点「继续衍生 / 补充」
+            暂无拆解与补充，可点下方「AI 拆解分析」生成可执行步骤，或点「补充进度 / 细化」
           </div>
         )
-      )}
-
-      {derivedChildren.length > 0 && (
-        <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 space-y-1">
-          <div className="text-[11px] text-zinc-500">
-            已衍生事项（{derivedChildren.length}）
-          </div>
-          {derivedChildren.map((child) => {
-            const childLabel =
-              child.status === 'active' && child.is_focus === 1
-                ? { text: '今日焦点', color: 'green' }
-                : CHILD_BADGE[child.status];
-            return (
-              <div key={child.id} className="flex items-center gap-2 text-xs">
-                <Tag color={childLabel.color} className="!m-0 text-[10px]">
-                  {childLabel.text}
-                </Tag>
-                <span
-                  className={
-                    child.status === 'done' ||
-                    child.status === 'dropped' ||
-                    child.status === 'ignored'
-                      ? 'text-zinc-500 line-through truncate'
-                      : 'text-zinc-300 truncate'
-                  }
-                >
-                  {child.title}
-                </span>
-              </div>
-            );
-          })}
-        </div>
       )}
 
       {showSourceBox && (
@@ -244,7 +174,7 @@ export function TaskDetailPanel({
             className="!px-0 !text-xs text-zinc-400 hover:text-zinc-200"
             onClick={() => onFollowUp(task)}
           >
-            继续衍生 / 补充
+            补充进度 / 细化
           </Button>
         )}
         <Button

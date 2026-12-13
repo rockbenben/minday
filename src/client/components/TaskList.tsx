@@ -42,7 +42,6 @@ export interface TaskListProps {
   activeTasks: TaskItem[];
   snoozedTasks: TaskItem[];
   archivedTasks: TaskItem[];
-  childrenByParentId?: Map<string, TaskItem[]>;
   hasFocusTasks: boolean;
   hasAnyTasks: boolean;
   syncState?: SyncState;
@@ -52,7 +51,6 @@ export interface TaskListProps {
   onPrefillCapture?: (text: string) => void;
   onFollowUp?: (task: TaskItem) => void;
   onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
-  onPromoteStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
   onBreakdown?: (task: TaskItem) => Promise<void>;
   onCopied?: (ok: boolean) => void;
 }
@@ -70,7 +68,6 @@ function matchesTaskQuery(task: TaskItem, qLower: string): boolean {
   if (task.title.toLowerCase().includes(qLower)) return true;
   if (task.context.toLowerCase().includes(qLower)) return true;
   if (task.analysis.toLowerCase().includes(qLower)) return true;
-  if (task.parent_task_title?.toLowerCase().includes(qLower)) return true;
   if (task.source_log_content?.toLowerCase().includes(qLower)) return true;
   return task.steps.some((s) => s.title.toLowerCase().includes(qLower));
 }
@@ -80,7 +77,6 @@ export function TaskList({
   activeTasks,
   snoozedTasks,
   archivedTasks,
-  childrenByParentId,
   hasFocusTasks,
   hasAnyTasks,
   syncState,
@@ -90,7 +86,6 @@ export function TaskList({
   onPrefillCapture,
   onFollowUp,
   onToggleStep,
-  onPromoteStep,
   onBreakdown,
   onCopied,
 }: TaskListProps) {
@@ -238,7 +233,7 @@ export function TaskList({
                     待办、想法、心得或链接都丢进来，AI 自动按任务拆解分析
                   </div>
                   <div className="text-xs text-zinc-500">
-                    不用填表单、不用手动打标签；后续随时勾选步骤、拎出焦点或复制方案开干
+                    不用填表单、不用手动打标签；拆解留在原条目下随时勾选，或一键置顶今日焦点、复制方案开干
                   </div>
                 </div>
                 <div className="flex flex-wrap justify-center gap-2">
@@ -295,7 +290,6 @@ export function TaskList({
                 const expanded = expandedId === task.id;
                 const overdue = Boolean(task.due_date && task.due_date < today);
                 const isToday = Boolean(task.due_date && task.due_date === today);
-                const derivedChildren = childrenByParentId?.get(task.id) ?? [];
                 const totalSteps = task.steps.length;
                 const doneSteps = task.steps.filter((s) => s.done).length;
                 const nextStep = task.steps.find((s) => !s.done);
@@ -354,7 +348,7 @@ export function TaskList({
                   totalSteps > 0
                     ? nextStep
                       ? `下一步：${nextStep.title}`
-                      : '全部拆解步骤已完成，可标记完成或继续衍生'
+                      : '全部拆解步骤已完成，可直接标记完成'
                     : task.analysis.trim() || task.context.trim();
 
                 return (
@@ -413,16 +407,6 @@ export function TaskList({
                             {task.mention_count >= 2 && (
                               <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
                             )}
-                            {task.parent_task_id && (
-                              <Tag className="!m-0 text-[11px] text-zinc-400">
-                                衍生自 {task.parent_task_title ?? task.parent_task_id}
-                              </Tag>
-                            )}
-                            {derivedChildren.length > 0 && (
-                              <Tag color="cyan" className="!m-0 text-[11px]">
-                                已衍生 {derivedChildren.length}
-                              </Tag>
-                            )}
                           </div>
                         </div>
                         {!expanded && collapsedSummary && (
@@ -447,7 +431,7 @@ export function TaskList({
                             onClick={() => onFollowUp(task)}
                             className="text-zinc-300 hover:text-emerald-300"
                           >
-                            衍生/补充
+                            补充/细化
                           </Button>
                         )}
                         <Button
@@ -473,7 +457,7 @@ export function TaskList({
                                     ? domEvent.currentTarget
                                     : null;
                                 void copyToClipboard(
-                                  formatTaskMarkdown(task, derivedChildren),
+                                  formatTaskMarkdown(task),
                                   anchor,
                                 ).then((ok) => onCopied?.(ok));
                               } else {
@@ -497,14 +481,12 @@ export function TaskList({
                     {expanded && (
                       <TaskDetailPanel
                         task={task}
-                        derivedChildren={derivedChildren}
                         isFocus={false}
                         focusActionLoading={busyKey === `${task.id}:focus`}
                         breakingDown={isBreakingDown}
                         onAction={run}
                         onFollowUp={onFollowUp}
                         onToggleStep={onToggleStep}
-                        onPromoteStep={onPromoteStep}
                         onBreakdown={onBreakdown ? handleBreakdownClick : undefined}
                         onCopied={onCopied}
                       />

@@ -218,16 +218,6 @@ function Workbench() {
     }
   };
 
-  const handlePromoteStep = async (task: TaskItem, step: TaskStep) => {
-    try {
-      const res = await api.taskStepAction(task.id, { action: 'promote', step_id: step.id });
-      await fetchDashboard();
-      msgApi.success(`已拎出到今日焦点：${res.promoted_task?.title ?? step.title}`);
-    } catch (err) {
-      msgApi.error((err as Error).message);
-    }
-  };
-
   const handleBreakdownTask = async (task: TaskItem) => {
     setBreakingDownId(task.id);
     try {
@@ -333,23 +323,6 @@ function Workbench() {
         dashboard.archived_tasks.length > 0),
   );
 
-  const childrenByParentId = new Map<string, TaskItem[]>();
-  if (dashboard) {
-    const allTasks = [
-      ...dashboard.focus_tasks,
-      ...dashboard.zombie_tasks,
-      ...dashboard.active_tasks,
-      ...dashboard.snoozed_tasks,
-      ...dashboard.archived_tasks,
-    ];
-    for (const item of allTasks) {
-      if (!item.parent_task_id) continue;
-      const list = childrenByParentId.get(item.parent_task_id) ?? [];
-      list.push(item);
-      childrenByParentId.set(item.parent_task_id, list);
-    }
-  }
-
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100">
       {contextHolder}
@@ -378,12 +351,10 @@ function Workbench() {
               dailyBrief={dashboard.daily_brief}
               dailyBriefAt={dashboard.daily_brief_at}
               tasks={dashboard.focus_tasks}
-              childrenByParentId={childrenByParentId}
               breakingDownId={breakingDownId}
               onAction={handleTaskAction}
               onFollowUp={handleFollowUpTask}
               onToggleStep={handleToggleStep}
-              onPromoteStep={handlePromoteStep}
               onBreakdown={handleBreakdownTask}
               onCopied={handleCopiedMarkdown}
             />
@@ -399,7 +370,6 @@ function Workbench() {
               activeTasks={dashboard.active_tasks}
               snoozedTasks={dashboard.snoozed_tasks}
               archivedTasks={dashboard.archived_tasks}
-              childrenByParentId={childrenByParentId}
               hasFocusTasks={dashboard.focus_tasks.length > 0}
               hasAnyTasks={hasAnyTasks}
               syncState={syncState}
@@ -409,7 +379,6 @@ function Workbench() {
               onPrefillCapture={prefillCapture}
               onFollowUp={handleFollowUpTask}
               onToggleStep={handleToggleStep}
-              onPromoteStep={handlePromoteStep}
               onBreakdown={handleBreakdownTask}
               onCopied={handleCopiedMarkdown}
             />

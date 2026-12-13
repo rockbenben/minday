@@ -32,7 +32,6 @@ import {
 } from './ai/settings.js';
 import { validateCronExpr, type CronManager } from './cron.js';
 import {
-  allocateTaskId,
   getSetting,
   inTransaction,
   setSetting,
@@ -71,11 +70,11 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 1. \`GET /api/agent/jobs\`：检查是否有待处理作业（\`pending_logs_count\` 与 \`jobs\` 队列，无活可直接退出省额度）。
 2. \`POST /api/agent/jobs/:id/claim\`：可选抢占租约（防止多个 Agent 并发重复整理）。
 3. \`GET /api/agent/context\`：读取完整上下文（支持 \`from=YYYY-MM-DD\`、\`to=YYYY-MM-DD\`、\`include_archived=1\`、\`log_limit=1..200\`（默认 50））。
-4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`create\`/\`update\` 支持 \`category\`（\`action | reference | idea\`）、\`analysis\`、\`steps\`（可勾选步骤清单）与 \`parent_task_id\` 衍生关联；\`create\` 支持 \`is_focus: true\`；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
+4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`create\`/\`update\` 支持 \`category\`（\`action | reference | idea\`）、\`analysis\` 与 \`steps\`（最多 10 条卡内可勾选步骤清单）；**一主题一主卡，禁止把一条心得/多要点输入拆成多张平级任务卡**；\`create\` 支持 \`is_focus: true\`；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
 5. \`POST /api/agent/review\`：向 Web 页面顶部简报卡写入回顾（\`review_type\`: \`morning | evening | salvage | summary\`）。
 6. \`POST /api/logs\` & \`GET /api/logs\`：写入新记录或分页检索不可变原始记录流（支持 \`from\`, \`to\`, \`status\`, \`q\`, \`limit\`, \`offset\`）。
 7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore | focus | unfocus\`）。
-8. \`POST /api/tasks/:id/steps\`：子步骤双写操作（\`{ action: "toggle", step_id, done? }\` 勾选完成，或 \`{ action: "promote", step_id }\` 一键拎出为今日焦点子任务）；\`POST /api/tasks/:id/breakdown\` 触发单条 AI 深度拆解。
+8. \`POST /api/tasks/:id/steps\`：子步骤双写勾选（\`{ action: "toggle", step_id, done? }\`）；\`POST /api/tasks/:id/breakdown\` 触发单条 AI 卡内深度拆解。
 9. \`GET /api/agent/memories\` / \`POST /api/agent/memories/:id/archive|restore\`：管理个人背景记忆。
 10. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`；将某项 Cron 设为空字符串 \`""\` 可关闭该定时简报）。
 11. \`GET /api/agent/skill\`：导出即用 \`SKILL.md\`。
@@ -134,10 +133,10 @@ Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`
    - If \`pending_logs_count === 0\` and \`jobs.length === 0\`, stop immediately (zero LLM work needed).
 2. If jobs exist, claim the target job with \`minday_claim_job\` (or \`POST /api/agent/jobs/:id/claim\`).
 3. Call \`minday_get_context\` (or \`GET /api/agent/context\`) to inspect \`pending_logs\`, \`open_tasks\`, \`zombie_candidates\`, \`memories\`, and \`recent_reviews\`.
-4. Follow the task-first breakdown, default-to-backlog & derivation rules:
-   - Inputs default to the Backlog (\`create\` with \`due_date: null\`, omit \`is_focus\` / set \`false\`, and set \`category\` to \`"action"\`, \`"reference"\`, or \`"idea"\`), keeping user's raw facts and links intact in \`context\`.
-   - Separate raw facts (\`context\`) from AI breakdown (\`analysis\` + \`steps\`): keep simple 1-step errands concise (\`steps: []\`), and pre-digest coarse goals, study links, or multi-point notes with a 1–2 sentence \`analysis\` and 3–5 concrete checkable \`steps\`.
-   - When deriving an independent action item from an existing seed/note, use \`create\` with \`parent_task_id\` pointing to the parent task while keeping the parent intact; when adding thoughts/progress or refreshing breakdown on an existing item, use \`update\`.
+4. Follow the single-level in-card breakdown & default-to-backlog rules:
+   - **1 topic = 1 card**: Inputs default to the Backlog (\`create\` with \`due_date: null\`, omit \`is_focus\` / set \`false\`, and set \`category\` to \`"action"\`, \`"reference"\`, or \`"idea"\`). Even if a single log contains 5–10 bullet points or multiple URLs around one event/project/note, create ONLY 1 task card and keep all raw facts/links intact in \`context\` — NEVER split one note into multiple sibling/child task cards.
+   - Separate raw facts (\`context\`) from AI in-card breakdown (\`analysis\` + \`steps\`, up to 10 steps): keep simple 1-step errands concise (\`steps: []\`), and digest coarse goals, study links, or multi-point notes in-place inside that card's \`analysis\` and checkable \`steps\`. Put pure strategic insights or conclusions in \`analysis\`/\`context\` instead of fabricating fake "调研 xxx" steps.
+   - Follow-ups, progress updates, and breakdown refinements MUST \`update\` the existing \`task_id\` (\`context_append\`, updated \`analysis\`/\`steps\`) instead of creating separate derived child tasks.
    - Set \`is_focus: true\` on \`create\` (or include IDs in \`daily_focus_ids\`) ONLY for urgent / today-scoped tasks (max 3 total).
    - Use \`add_memory\` as a companion op strictly for personal context/constraints affecting scheduling (never instead of creating a task); reserve \`noop\` strictly for pure topicless emotional sighs or explicit "仅记录不建卡" requests.
    - Keep \`daily_brief\` as a concise summary of today's focus/rhythm (<=45 chars) — omit it when focus did not change and never write operation changelogs.
@@ -660,7 +659,7 @@ export function executeTaskStepAction(
   payload: TaskStepActionPayload,
   opts: { tz?: string; events?: EventHub } = {},
 ):
-  | { ok: true; task: TaskItem; promoted_task?: TaskItem; log_id: number }
+  | { ok: true; task: TaskItem; log_id: number }
   | { ok: false; status: 404; error: string } {
   const timeCtx = getTimeContext(opts.tz);
   const existing = db
@@ -679,91 +678,29 @@ export function executeTaskStepAction(
 
   const targetStep = steps[idx]!;
   let logId = 0;
-  let promotedTaskId: string | null = null;
 
-  if (payload.action === 'toggle') {
-    const nextDone = payload.done !== undefined ? payload.done : !targetStep.done;
-    steps[idx] = { ...targetStep, done: nextDone };
-    const logContent = `[快捷操作] ${nextDone ? '完成步骤' : '取消完成步骤'}（${existing.title}）：${targetStep.title}`;
+  const nextDone = payload.done !== undefined ? payload.done : !targetStep.done;
+  steps[idx] = { ...targetStep, done: nextDone };
+  const logContent = `[快捷操作] ${nextDone ? '完成步骤' : '取消完成步骤'}（${existing.title}）：${targetStep.title}`;
 
-    inTransaction(db, () => {
-      db.prepare(
-        `UPDATE tasks
-         SET steps_json = ?,
-             updated_at = ?
-         WHERE id = ?`,
-      ).run(JSON.stringify(steps), timeCtx.iso, taskId);
+  inTransaction(db, () => {
+    db.prepare(
+      `UPDATE tasks
+       SET steps_json = ?,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(JSON.stringify(steps), timeCtx.iso, taskId);
 
-      const logRes = db
-        .prepare(
-          `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-           VALUES (?, 'quick_action', 'skipped', '步骤勾选双写', NULL, ?)`,
-        )
-        .run(logContent, timeCtx.iso);
-      logId = Number(logRes.lastInsertRowid);
-    });
-  } else {
-    inTransaction(db, () => {
-      const logContent = `[快捷操作] 从「${existing.title}」拎出今日焦点：${targetStep.title}`;
-      const logRes = db
-        .prepare(
-          `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
-           VALUES (?, 'quick_action', 'skipped', '步骤拎出今日焦点', NULL, ?)`,
-        )
-        .run(logContent, timeCtx.iso);
-      logId = Number(logRes.lastInsertRowid);
-
-      const prevPromoted = targetStep.promoted_task_id
-        ? (db
-            .prepare('SELECT id FROM tasks WHERE id = ?')
-            .get(targetStep.promoted_task_id) as { id: string } | undefined)
-        : undefined;
-
-      if (prevPromoted) {
-        promotedTaskId = prevPromoted.id;
-        demoteExcessFocusTasks(db, promotedTaskId);
-        db.prepare(
-          `UPDATE tasks
-           SET status = 'active',
-               snooze_until = NULL,
-               is_focus = 1,
-               updated_at = ?
-           WHERE id = ?`,
-        ).run(timeCtx.iso, promotedTaskId);
-      } else {
-        const newChildId = allocateTaskId(db);
-        promotedTaskId = newChildId;
-        demoteExcessFocusTasks(db, newChildId);
-        db.prepare(
-          `INSERT INTO tasks (
-             id, title, context, category, analysis, steps_json,
-             status, due_date, snooze_until,
-             mention_count, is_focus, zombie_reason, parent_task_id, source_log_id,
-             created_at, updated_at
-           ) VALUES (?, ?, ?, 'action', '', '[]', 'active', NULL, NULL, 1, 1, NULL, ?, ?, ?, ?)`,
-        ).run(
-          newChildId,
-          targetStep.title,
-          `来自「${existing.title}」的拆解步骤`,
-          existing.id,
-          logId,
-          timeCtx.iso,
-          timeCtx.iso,
-        );
-
-        steps[idx] = { ...targetStep, promoted_task_id: newChildId };
-        db.prepare(
-          `UPDATE tasks
-           SET steps_json = ?,
-               updated_at = ?
-           WHERE id = ?`,
-        ).run(JSON.stringify(steps), timeCtx.iso, taskId);
-      }
-    });
-  }
+    const logRes = db
+      .prepare(
+        `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
+         VALUES (?, 'quick_action', 'skipped', '步骤勾选双写', NULL, ?)`,
+      )
+      .run(logContent, timeCtx.iso);
+    logId = Number(logRes.lastInsertRowid);
+  });
 
   const updatedParent = getTaskById(db, taskId)!;
-  const promotedTask = promotedTaskId ? getTaskById(db, promotedTaskId) ?? undefined : undefined;
 
   opts.events?.emit('logs', { logId });
   opts.events?.emit('dashboard');
@@ -771,7 +708,6 @@ export function executeTaskStepAction(
   return {
     ok: true,
     task: updatedParent,
-    ...(promotedTask ? { promoted_task: promotedTask } : {}),
     log_id: logId,
   };
 }

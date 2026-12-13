@@ -9,7 +9,6 @@ export interface TaskStep {
   id: string;
   title: string;
   done: boolean;
-  promoted_task_id?: string | null;
 }
 
 export const StepInputSchema = z.union([
@@ -28,7 +27,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     context: z.string().default(''),
     category: TaskCategorySchema.optional(),
     analysis: z.string().optional(),
-    steps: z.array(StepInputSchema).max(8).optional(),
+    steps: z.array(StepInputSchema).max(10).optional(),
     due_date: DateStrSchema.nullable().optional(),
     is_focus: z.boolean().optional(),
     parent_task_id: z.string().trim().min(1).nullable().optional(),
@@ -41,7 +40,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     context_append: z.string().optional(),
     category: TaskCategorySchema.optional(),
     analysis: z.string().optional(),
-    steps: z.array(StepInputSchema).max(8).optional(),
+    steps: z.array(StepInputSchema).max(10).optional(),
     due_date: DateStrSchema.nullable().optional(),
     reopen: z.boolean().optional(),
     increment_mention: z.boolean().default(true),
@@ -98,7 +97,7 @@ export const AgentPatchOpSchema = z.discriminatedUnion('op', [
     context: z.string().default(''),
     category: TaskCategorySchema.optional(),
     analysis: z.string().optional(),
-    steps: z.array(StepInputSchema).max(8).optional(),
+    steps: z.array(StepInputSchema).max(10).optional(),
     due_date: DateStrSchema.nullable().optional(),
     is_focus: z.boolean().optional(),
     parent_task_id: z.string().trim().min(1).nullable().optional(),
@@ -111,7 +110,7 @@ export const AgentPatchOpSchema = z.discriminatedUnion('op', [
     context_append: z.string().optional(),
     category: TaskCategorySchema.optional(),
     analysis: z.string().optional(),
-    steps: z.array(StepInputSchema).max(8).optional(),
+    steps: z.array(StepInputSchema).max(10).optional(),
     due_date: DateStrSchema.nullable().optional(),
     reopen: z.boolean().optional(),
     increment_mention: z.boolean().default(true),
@@ -235,23 +234,17 @@ export const TaskActionSchema = z.enum([
 
 export type TaskAction = z.infer<typeof TaskActionSchema>;
 
-export const TaskStepActionSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('toggle'),
-    step_id: z.string().trim().min(1),
-    done: z.boolean().optional(),
-  }),
-  z.object({
-    action: z.literal('promote'),
-    step_id: z.string().trim().min(1),
-  }),
-]);
+export const TaskStepActionSchema = z.object({
+  action: z.literal('toggle'),
+  step_id: z.string().trim().min(1),
+  done: z.boolean().optional(),
+});
 export type TaskStepActionPayload = z.infer<typeof TaskStepActionSchema>;
 
 export const TaskBreakdownResponseSchema = z.object({
   category: TaskCategorySchema.optional(),
   analysis: z.string().trim().min(1),
-  steps: z.array(StepInputSchema).min(2).max(7),
+  steps: z.array(StepInputSchema).min(2).max(10),
 });
 export type TaskBreakdownResponse = z.infer<typeof TaskBreakdownResponseSchema>;
 

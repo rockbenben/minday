@@ -967,7 +967,7 @@ describe('External agent hosting parity, MCP, and webhook', () => {
       .get(patchOutcome.created_tasks[1]!.id) as { is_focus: number };
     expect(pinnedRow.is_focus).toBe(1);
 
-    // Verify MCP minday_apply_patch with category/analysis/steps and minday_task_step toggle/promote
+    // Verify MCP minday_apply_patch with category/analysis/steps and minday_task_step toggle (rejecting promote)
     const mcpStructuredRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
@@ -1024,6 +1024,40 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     expect(stepToggleOutcome.task.category).toBe('action');
     expect(stepToggleOutcome.task.analysis).toBe('先准备商店页素材与胶囊图。');
     expect(stepToggleOutcome.task.steps[0]?.done).toBe(true);
+
+    const mcpStepPromoteRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 81,
+        method: 'tools/call',
+        params: {
+          name: 'minday_task_step',
+          arguments: {
+            task_id: steamTaskId,
+            step_id: 's_2',
+            action: 'promote',
+          },
+        },
+      }),
+    });
+    expect(mcpStepPromoteRes.status).toBe(200);
+    const stepPromoteResJson = (await mcpStepPromoteRes.json()) as {
+      result: { isError?: boolean };
+    };
+    expect(stepPromoteResJson.result.isError).toBe(true);
+
+    const mcpToolsListRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 82, method: 'tools/list' }),
+    });
+    const toolsListJson = (await mcpToolsListRes.json()) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties?: { action?: { enum?: string[] } } } }> };
+    };
+    const stepTool = toolsListJson.result.tools.find((t) => t.name === 'minday_task_step');
+    expect(stepTool?.inputSchema.properties?.action?.enum).toEqual(['toggle']);
 
     failHookCtx.db.close();
     ctx.db.close();

@@ -166,7 +166,8 @@ const MCP_TOOLS: McpToolDef[] = [
               },
               steps: {
                 type: 'array',
-                description: '3-5 concrete actionable checklist steps (strings or { title, done }). Omit for trivial 1-step errands.',
+                description:
+                  'Up to 10 concrete actionable checklist steps kept inside this single card (strings or { title, done }). Omit for trivial 1-step errands; do not split a single multi-point note into multiple cards.',
                 items: {
                   anyOf: [
                     { type: 'string' },
@@ -195,7 +196,7 @@ const MCP_TOOLS: McpToolDef[] = [
               parent_task_id: {
                 type: ['string', 'null'],
                 description:
-                  'Optional parent task ID when deriving a new child task from an existing seed/item (or linking on update).',
+                  'Legacy optional parent task ID. Keep breakdowns inside steps of a single card instead of splitting notes into child tasks.',
               },
               content: { type: 'string' },
               memory_id: { type: 'integer' },
@@ -260,13 +261,13 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'minday_task_step',
-    description: 'Toggle a task breakdown step checkbox or promote a step into Today\'s Focus as a child task.',
+    description: 'Toggle a task breakdown step checkbox (done/undone).',
     inputSchema: {
       type: 'object',
       properties: {
-        task_id: { type: 'string', description: 'Parent task ID e.g. t_101' },
+        task_id: { type: 'string', description: 'Task ID e.g. t_101' },
         step_id: { type: 'string', description: 'Step ID e.g. s_1' },
-        action: { type: 'string', enum: ['toggle', 'promote'] },
+        action: { type: 'string', enum: ['toggle'] },
         done: { type: 'boolean', description: 'Optional explicit done state for toggle action' },
       },
       required: ['task_id', 'step_id', 'action'],

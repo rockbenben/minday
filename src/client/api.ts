@@ -96,7 +96,7 @@ export const api = {
     }),
 
   taskStepAction: (taskId: string, payload: TaskStepActionPayload) =>
-    request<{ task: TaskItem; promoted_task?: TaskItem; log_id: number }>(
+    request<{ task: TaskItem; log_id: number }>(
       `/api/tasks/${encodeURIComponent(taskId)}/steps`,
       {
         method: 'POST',

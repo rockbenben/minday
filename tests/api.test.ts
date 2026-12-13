@@ -1137,7 +1137,7 @@ describe('REST API integration', () => {
     db.close();
   });
 
-  it('supports AI task breakdown, step toggle, idempotent step promote to focus, and step checklist export', async () => {
+  it('supports AI task breakdown, step toggle, rejects legacy step promote, and renders step checklist export', async () => {
     const breakdownReply = JSON.stringify({
       category: 'idea',
       analysis: '核心抓手：优先做面向普通人的轻量小应用原型，先入群收集真实反馈。',
@@ -1184,45 +1184,23 @@ describe('REST API integration', () => {
     const toggleJson = (await toggleRes.json()) as { task: { steps: Array<{ id: string; done: boolean }> } };
     expect(toggleJson.task.steps.find((s) => s.id === 's_2')?.done).toBe(true);
 
-    // 3. Promote step s_1 into Today's Focus (and verify idempotency on 2nd promote)
-    const prom1 = await app.request('http://127.0.0.1:3000/api/tasks/t_301/steps', {
+    // 3. Legacy promote action is rejected (single-level breakdown keeps steps inside the card)
+    const promRejected = await app.request('http://127.0.0.1:3000/api/tasks/t_301/steps', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ action: 'promote', step_id: 's_1' }),
     });
-    expect(prom1.status).toBe(200);
-    const prom1Json = (await prom1.json()) as {
-      task: { steps: Array<{ id: string; promoted_task_id?: string | null }> };
-      promoted_task: { id: string; title: string; is_focus: number; parent_task_id: string | null; parent_task_title: string | null };
-    };
-    expect(prom1Json.promoted_task).toMatchObject({
-      title: '加入 waytoagi 与 42 章经社群',
-      is_focus: 1,
-      parent_task_id: 't_301',
-      parent_task_title: '利用 AIE 2026 心得',
-    });
-    const childId = prom1Json.promoted_task.id;
-    expect(prom1Json.task.steps.find((s) => s.id === 's_1')?.promoted_task_id).toBe(childId);
+    expect(promRejected.status).toBe(400);
 
-    const prom2 = await app.request('http://127.0.0.1:3000/api/tasks/t_301/steps', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ action: 'promote', step_id: 's_1' }),
-    });
-    expect(prom2.status).toBe(200);
-    const prom2Json = (await prom2.json()) as { promoted_task: { id: string } };
-    expect(prom2Json.promoted_task.id).toBe(childId);
-
-    // 4. Re-running breakdown preserves done & promoted_task_id on matching step titles
+    // 4. Re-running breakdown preserves done on matching step titles
     const bdAgain = await app.request('http://127.0.0.1:3000/api/tasks/t_301/breakdown', {
       method: 'POST',
       headers: { cookie },
     });
     expect(bdAgain.status).toBe(200);
     const bdAgainJson = (await bdAgain.json()) as {
-      task: { steps: Array<{ id: string; title: string; done: boolean; promoted_task_id?: string | null }> };
+      task: { steps: Array<{ id: string; title: string; done: boolean }> };
     };
-    expect(bdAgainJson.task.steps[0]?.promoted_task_id).toBe(childId);
     expect(bdAgainJson.task.steps[1]?.done).toBe(true);
 
     // 5. Markdown export renders analysis and checked/unchecked steps

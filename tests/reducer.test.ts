@@ -379,4 +379,121 @@ describe('Patch Ops reducer', () => {
 
     db.close();
   });
+
+  it('collapses same-log multi-card explosions into a single card with steps while preserving short unrelated splits', async () => {
+    const db = setupTestDb();
+    const insertLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, created_at)
+       VALUES (?, 'web', 'pending', '2026-12-14T05:00:00+08:00')`,
+    );
+
+    const aieNote = [
+      'AIE 2026 心得',
+      'https://gearzero.ai/download 用工具优化游戏项目',
+      'waytoagi、42 章经 加入社群',
+      '多加入黑客松等 ai 活动',
+      '发布功能先 video, prv, hypit',
+      'muse 等 personal agent 个人生产力提升市场不大，面对普通人需求才是最大，所以小应用化。',
+    ].join('\n');
+    const idAie = Number(insertLog.run(aieNote).lastInsertRowid);
+
+    const flatListNote = [
+      '周末出行准备',
+      '- 订高铁票与酒店',
+      '- 收拾充电器与相机',
+      '- 提前查好天气预报',
+      '- 确认猫粮够吃三天',
+    ].join('\n');
+    const idTrip = Number(insertLog.run(flatListNote).lastInsertRowid);
+
+    const shortPair = '明天给客户发合同，顺便周末给猫买粮';
+    const idPair = Number(insertLog.run(shortPair).lastInsertRowid);
+
+    const res = await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [
+            // Case 1: AI produced an umbrella `idea` card + 5 sibling `action` cards for the same log
+            {
+              op: 'create',
+              title: 'AIE 2026 参会心得与行动项',
+              context: '参会总结',
+              category: 'idea',
+              analysis: '个人 Agent 生产力市场偏小，重点转向小应用化。',
+              steps: ['整理心得文档', '试用 GearZero 工具优化游戏项目'],
+              source_log_id: idAie,
+            },
+            { op: 'create', title: '试用 GearZero 工具优化游戏项目', context: 'https://gearzero.ai/download', source_log_id: idAie },
+            { op: 'create', title: '加入 waytoagi 与 42 章经社群', context: '', source_log_id: idAie },
+            { op: 'create', title: '报名参与 AI 黑客松活动', context: '', source_log_id: idAie },
+            { op: 'create', title: '规划游戏功能发布顺序: Video -> PRV -> Hypit', context: '', source_log_id: idAie },
+            { op: 'create', title: '调研小应用化方向验证个人 Agent 市场假设', context: '', source_log_id: idAie },
+
+            // Case 2: AI exploded a multi-line note into 4 flat `action` creates with no umbrella
+            { op: 'create', title: '订高铁票与酒店', context: '', source_log_id: idTrip },
+            { op: 'create', title: '收拾充电器与相机', context: '', source_log_id: idTrip },
+            { op: 'create', title: '提前查好天气预报', context: '', source_log_id: idTrip },
+            { op: 'create', title: '确认猫粮够吃三天', context: '', source_log_id: idTrip },
+
+            // Case 3: Short genuinely unrelated errands in one sentence -> keep as 2 cards
+            { op: 'create', title: '给客户发合同', due_date: '2026-12-15', source_log_id: idPair },
+            { op: 'create', title: '给猫买粮', due_date: null, source_log_id: idPair },
+          ],
+        }),
+    });
+
+    expect(res.processed).toBe(3);
+
+    const aieTasks = db
+      .prepare('SELECT id, title, context, category, analysis, steps_json FROM tasks WHERE source_log_id = ?')
+      .all(idAie) as Array<{
+      id: string;
+      title: string;
+      context: string;
+      category: string;
+      analysis: string;
+      steps_json: string;
+    }>;
+    expect(aieTasks).toHaveLength(1);
+    expect(aieTasks[0]!.title).toBe('AIE 2026 参会心得与行动项');
+    expect(aieTasks[0]!.category).toBe('idea');
+    expect(aieTasks[0]!.context).toBe(aieNote);
+    const aieSteps = JSON.parse(aieTasks[0]!.steps_json) as Array<{ title: string }>;
+    // Deduplicates '试用 GearZero 工具优化游戏项目' and keeps all merged actions inside steps
+    expect(aieSteps.map((s) => s.title)).toEqual([
+      '整理心得文档',
+      '试用 GearZero 工具优化游戏项目',
+      '加入 waytoagi 与 42 章经社群',
+      '报名参与 AI 黑客松活动',
+      '规划游戏功能发布顺序: Video -> PRV -> Hypit',
+      '调研小应用化方向验证个人 Agent 市场假设',
+    ]);
+
+    const tripTasks = db
+      .prepare('SELECT id, title, context, steps_json FROM tasks WHERE source_log_id = ?')
+      .all(idTrip) as Array<{
+      id: string;
+      title: string;
+      context: string;
+      steps_json: string;
+    }>;
+    expect(tripTasks).toHaveLength(1);
+    expect(tripTasks[0]!.title).toBe('周末出行准备');
+    expect(tripTasks[0]!.context).toBe(flatListNote);
+    const tripSteps = JSON.parse(tripTasks[0]!.steps_json) as Array<{ title: string }>;
+    expect(tripSteps.map((s) => s.title)).toEqual([
+      '订高铁票与酒店',
+      '收拾充电器与相机',
+      '提前查好天气预报',
+      '确认猫粮够吃三天',
+    ]);
+
+    const pairTasks = db
+      .prepare('SELECT title FROM tasks WHERE source_log_id = ? ORDER BY id ASC')
+      .all(idPair) as Array<{ title: string }>;
+    expect(pairTasks.map((t) => t.title)).toEqual(['给客户发合同', '给猫买粮']);
+
+    db.close();
+  });
 });

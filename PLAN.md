@@ -9,7 +9,7 @@
 ### 四大核心原则
 
 1. **记录零摩擦（Stream-First）**：打开网页即可在顶部输入框“倾倒自然语言”，允许记录待办、灵感、心得、链接、背景近况等任意内容，即记即走或留在页面实时查看整理结果。
-2. **全量收纳 + 任务化预消化（Task-First Breakdown）**：用户输入的待办、粗目标、学习资料链接或活动心得**全部收进待办清单**，自动归为 `action`（行动与项目）/ `reference`（学习与资料）/ `idea`（想法与心得）三类，并将「原始事实/链接（`context`）」与「AI 切入分析（`analysis`）+ 可勾选步骤清单（`steps_json`）」分栏存储，支持子步骤打勾、一键拎出为今日焦点、按需触发 AI 重新/深入拆解，以及一键复制完整 Markdown 方案。
+2. **全量收纳 + 卡内任务化拆解（Single-Level In-Card Breakdown）**：用户输入的待办、粗目标、学习资料链接或活动心得**全部收进待办清单**，自动归为 `action`（行动与项目）/ `reference`（学习与资料）/ `idea`（想法与心得）三类，并将「原始事实/链接（`context`）」与「AI 切入分析（`analysis`）+ 可勾选步骤清单（`steps_json`）」分栏存储在同一张主卡下（一主题一主卡，支持防误拆收拢保护、子步骤打勾、置顶今日焦点、按需触发 AI 重新/深入拆解，以及一键复制完整 Markdown 方案）。
 3. **确定性优先（Patch Ops + 双写轻交互）**：
    * AI 不重写全量状态，只输出**增量操作指令（Patch Ops）**，由后端校验并在同步事务内确定性落库。
    * 仪表盘的轻交互按钮采用**双写机制**：点击后后端**同一事务内直写任务状态**（UI 零延迟反馈），同时**自动往 `raw_logs` 追加一条事件记录**留底，不触发额外的 LLM 调用。
@@ -109,14 +109,14 @@ PRAGMA foreign_keys = ON;
 | `context` | TEXT NOT NULL DEFAULT `''` | 用户原始事实、链接与补充脉络（与 AI 拆解严格分栏） |
 | `category` | TEXT NOT NULL DEFAULT `'action'` | AI 自动归类：`action`（行动与项目）/ `reference`（学习与资料）/ `idea`（想法与心得） |
 | `analysis` | TEXT NOT NULL DEFAULT `''` | AI 一句话切入分析（单步小事为空） |
-| `steps_json` | TEXT NOT NULL DEFAULT `'[]'` | 结构化可执行子步骤 JSON 数组（`[{ id, title, done, promoted_task_id? }]`） |
+| `steps_json` | TEXT NOT NULL DEFAULT `'[]'` | 结构化可执行子步骤 JSON 数组（`[{ id, title, done }]`，单卡最多 10 步） |
 | `status` | TEXT NOT NULL DEFAULT `'active'` | `active` / `done` / `dropped` / `snoozed` / `ignored` |
 | `due_date` | TEXT | 明确截止日期（`YYYY-MM-DD`，可空） |
 | `snooze_until` | TEXT | 延后提醒日期（`YYYY-MM-DD`，可空；小于等于本地今日时自动唤醒为 `active`） |
 | `mention_count` | INTEGER NOT NULL DEFAULT 1 | 在日志中被提及次数（识别僵尸任务） |
 | `is_focus` | INTEGER NOT NULL DEFAULT 0 | 是否被选入当前“今日焦点”（最多 3 条；看板只取 `status = 'active'` 的记录，关闭态会保留标记以便撤销还原） |
 | `zombie_reason` | TEXT | 若判定为僵尸任务，存放 AI 给出的打捞建议文案（可空；待打捞区只展示 `status = 'active'` 的记录） |
-| `parent_task_id` | TEXT | 可选父任务 ID（`REFERENCES tasks(id) ON DELETE SET NULL`），标识从哪条待办/心得衍生而来 |
+| `parent_task_id` | TEXT | 历史兼容字段（`REFERENCES tasks(id) ON DELETE SET NULL`），单层拆解模型下不再主动派生子卡 |
 | `source_log_id` | INTEGER | 首次触发创建的 `raw_logs.id`（外键溯源） |
 | `created_at` | TEXT NOT NULL | 创建时间 |
 | `updated_at` | TEXT NOT NULL | 最后更新时间 |
@@ -181,7 +181,7 @@ PRAGMA foreign_keys = ON;
 * **面向页面实时反馈的防抖节奏**：新日志写入（`source !== 'quick_action'`）后触发 **4 秒防抖**（距本轮首条等待日志满 15 秒则强制触发，兼顾快速连敲两三句话的合并理解与页面等待体感）；点击页面顶栏 `[立即整理]`（`POST /api/sync`）可 0 延迟立即入队并一并重试 `failed` 日志。
 * **输入上下文（精简省 Token 且防重复建卡）**：
   1. 当前本地时间与本批日志的记录时间基准。
-  2. 当前所有 `status IN ('active', 'snoozed')` 的任务精简列表（`id`, `title`, `context` 预览, `status`, `due_date`, `snooze_until`, `mention_count`, `is_focus`, `parent_task_id`）。
+  2. 当前所有 `status IN ('active', 'snoozed')` 的任务精简列表（`id`, `title`, `category`, `context` 预览, `analysis`, `steps_progress`, `next_step`, `status`, `due_date`, `snooze_until`, `mention_count`, `is_focus`）。
   3. 最近 48 小时内刚变更的最多 8 条 `status IN ('done', 'dropped')` 任务（仅 `id`, `title`, `status`，供识别“刚做完的事重复提及”或“刚才那个还没弄完需重开”）。
   4. 当前有效 `memory_notes`（`active = 1`，最多 15 条，含 `id`, `content`）。
   5. 本批次 `pending` 的 `raw_logs`（按 `id` 升序，每批最多 20 条）。
@@ -333,7 +333,7 @@ export const ReviewerResponseSchema = z.object({
 | `GET /api/logs?limit=50&offset=0&q=&from=&to=&status=` | Cookie 或 Bearer | 分页、关键词与日期/状态筛选原始记录流 |
 | `GET /api/dashboard` | Cookie 或 Bearer | 惰性唤醒过期 `snoozed` 后一次性返回 `daily_brief`、未读简报、焦点/打捞/活跃/归档任务及 `sync_state` |
 | `POST /api/tasks/:id/action` | Cookie 或 Bearer | 轻交互双写（`complete` / `snooze_3d` / `snooze_7d` / `drop` / `ignore` / `restore` / `focus` / `unfocus`） |
-| `POST /api/tasks/:id/steps` | Cookie 或 Bearer | 子步骤双写：勾选完成（`toggle`）或一键拎出为今日焦点子任务（`promote`） |
+| `POST /api/tasks/:id/steps` | Cookie 或 Bearer | 子步骤双写：勾选/取消勾选步骤完成状态（`toggle`） |
 | `POST /api/tasks/:id/breakdown` | Cookie 或 Bearer | 触发单条 AI 任务化深度拆解（内置 API 直接写回 `analysis` + `steps`，外部 Agent 模式派发作业） |
 | `POST /api/sync` | Cookie | 跳过防抖立即整理，并把 `failed` 日志重新入队 |
 | `GET /api/reviews?limit=20` | Cookie 或 Bearer | 历史简报列表 |
@@ -376,7 +376,7 @@ export const ReviewerResponseSchema = z.object({
 
 5. **待办清单 / 其余待办与底部归档折叠区**
    * 有今日焦点时标题显示 `其余待办`，无今日焦点时显示 `待办清单`，顶部提供**自动视图胶囊**（`全部` / `行动与项目` / `学习与资料` / `想法与心得`）与**即时搜索框**（零前置录入表单）。
-   * 折叠态直露 `步骤 done/total` 进度与 `下一步：…`，行内突出 `[衍生/补充]` 与 `[完成]`；展开后分栏呈现 `AI 切入分析`、可勾选与一键 `[拎出今天做]` 的步骤清单、可点链接的原始记录、已衍生子项列表，并支持 `[AI 拆解分析]` 与一键 `[复制方案]`（Markdown）。
+   * 折叠态直露 `步骤 done/total` 进度与 `下一步：…`，行内突出 `[补充/细化]` 与 `[完成]`；展开后分栏呈现 `AI 切入分析`、可勾选的步骤清单、可点链接的原始记录，并支持 `[AI 拆解分析]`、一键 `[复制方案]`（Markdown）与 `[置顶今日焦点]`。
    * 底部默认折叠“已延后（Snoozed）与近期归档”，每项右侧提供 `[恢复]`；每次点击任意轻按钮后底部浮出 5 秒 `已标记完成 —— [撤销]` 提示条。
 
 6. **原始记录流抽屉 & 设置抽屉**

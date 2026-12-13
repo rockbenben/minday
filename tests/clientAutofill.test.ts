@@ -331,27 +331,25 @@ describe('client autofill protection', () => {
     expect(html).toContain('准备做 · 暂未排入今日焦点');
     expect(html).not.toContain('其余活跃事项');
 
-    const childTask: TaskItem = {
+    const ideaTask: TaskItem = {
       ...baseTask,
-      id: 't_child_1',
-      title: '加入 waytoagi 社群',
+      id: 't_idea_1',
+      title: 'AIE 2026 参会心得',
       context: '详见 https://waytoagi.com',
       category: 'idea',
       analysis: '',
       steps: [],
       due_date: null,
-      parent_task_id: 't_due_1',
-      parent_task_title: '今天要提交周报',
+      parent_task_id: null,
+      parent_task_title: null,
     };
-    const childrenMap = new Map<string, TaskItem[]>([['t_due_1', [childTask]]]);
 
     const withFocusHtml = renderToStaticMarkup(
       React.createElement(TaskList, {
         today: '2026-12-13',
-        activeTasks: [baseTask, childTask],
+        activeTasks: [baseTask, ideaTask],
         snoozedTasks: [],
         archivedTasks: [],
-        childrenByParentId: childrenMap,
         hasFocusTasks: true,
         hasAnyTasks: true,
         onAction: async () => undefined,
@@ -360,9 +358,9 @@ describe('client autofill protection', () => {
     );
     expect(withFocusHtml).toContain('其余待办');
     expect(withFocusHtml).toContain('未排入今日焦点');
-    expect(withFocusHtml).toContain('衍生/补充');
-    expect(withFocusHtml).toContain('衍生自 今天要提交周报');
-    expect(withFocusHtml).toContain('已衍生 1');
+    expect(withFocusHtml).toContain('补充/细化');
+    expect(withFocusHtml).not.toContain('衍生自');
+    expect(withFocusHtml).not.toContain('已衍生');
     expect(withFocusHtml).toContain('步骤 1/2');
     expect(withFocusHtml).toContain('下一步：发给团队负责人确认');
     expect(withFocusHtml).toContain('想法/心得');
@@ -372,38 +370,39 @@ describe('client autofill protection', () => {
     const detailHtml = renderToStaticMarkup(
       React.createElement(TaskDetailPanel, {
         task: baseTask,
-        derivedChildren: [childTask],
         isFocus: false,
         onAction: async () => undefined,
         onFollowUp: () => undefined,
         onToggleStep: async () => undefined,
-        onPromoteStep: async () => undefined,
         onBreakdown: async () => undefined,
       }),
     );
     expect(detailHtml).toContain('AI 切入分析');
-    expect(detailHtml).toContain('拎出今天做');
+    expect(detailHtml).toContain('补充进度 / 细化');
+    expect(detailHtml).not.toContain('拎出今天做');
     expect(detailHtml).toContain('复制方案');
     expect(detailHtml).toContain('AI 重新拆解');
 
-    const md = formatTaskMarkdown(baseTask, [childTask]);
+    const md = formatTaskMarkdown(baseTask);
     expect(md).toContain('# 今天要提交周报');
     expect(md).toContain('## AI 切入分析');
     expect(md).toContain('- [x] 汇总三项核心指标');
     expect(md).toContain('- [ ] 发给团队负责人确认');
-    expect(md).toContain('## 已衍生事项');
+    expect(md).not.toContain('## 已衍生事项');
 
-    const focusWithParentHtml = renderToStaticMarkup(
+    const focusCardHtml = renderToStaticMarkup(
       React.createElement(FocusSection, {
         today: '2026-12-13',
         dailyBrief: '今天优先推进关键项。',
         dailyBriefAt: '2026-12-13T09:00:00+08:00',
-        tasks: [childTask],
-        childrenByParentId: childrenMap,
+        tasks: [ideaTask],
         onAction: async () => undefined,
+        onFollowUp: () => undefined,
       }),
     );
-    expect(focusWithParentHtml).toContain('衍生自 今天要提交周报');
+    expect(focusCardHtml).toContain('AIE 2026 参会心得');
+    expect(focusCardHtml).toContain('补充/细化');
+    expect(focusCardHtml).not.toContain('衍生自');
 
     const linkHtml = renderToStaticMarkup(
       React.createElement(

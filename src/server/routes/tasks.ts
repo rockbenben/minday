@@ -83,7 +83,6 @@ export function createTaskRoutes(
 
     return c.json({
       task: result.task,
-      ...(result.promoted_task ? { promoted_task: result.promoted_task } : {}),
       log_id: result.log_id,
     });
   });
@@ -101,7 +100,7 @@ export function createTaskRoutes(
         `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
          VALUES (?, 'web', 'pending', NULL, NULL, ?)`,
       ).run(
-        `请对任务「${existing.title}」（${existing.id}）按任务执行视角做切入分析，并拆解出 3~5 条可执行步骤清单（通过 update 写回 analysis 与 steps）。`,
+        `请对任务「${existing.title}」（${existing.id}）按任务执行视角做切入分析，并拆解出 3~6 条可执行步骤清单（通过 update 写回 analysis 与 steps）。`,
         timeCtx.iso,
       );
       const { job } = enqueueAgentJob(db, {

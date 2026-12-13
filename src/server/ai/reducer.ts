@@ -6,6 +6,7 @@ import {
   type AiEndpoint,
   type PatchOp,
   type ReducerResponse,
+  type StepInput,
 } from '../../shared/types.js';
 import {
   MAX_ACTIVE_MEMORIES,
@@ -14,7 +15,12 @@ import {
   setSetting,
   wakeExpiredSnoozedTasks,
 } from '../db.js';
-import { normalizeCategory, normalizeStepInputs, parseTaskSteps } from '../taskUtils.js';
+import {
+  MAX_TASK_STEPS,
+  normalizeCategory,
+  normalizeStepInputs,
+  parseTaskSteps,
+} from '../taskUtils.js';
 import { buildLogTimeAnchors, getTimeContext } from '../time.js';
 import { REDUCER_SYSTEM_PROMPT } from './prompts.js';
 import {
@@ -139,7 +145,6 @@ export async function runReducerBatch(
       snooze_until: t.snooze_until,
       mention_count: t.mention_count,
       is_focus: t.is_focus,
-      ...(t.parent_task_id ? { parent_task_id: t.parent_task_id } : {}),
     };
   });
 
@@ -310,6 +315,183 @@ function describeDirectAgentOp(op: AgentPatchOp | PatchOp): string {
   }
 }
 
+type AnyPatchOp = PatchOp | AgentPatchOp;
+type AnyCreateOp = Extract<AnyPatchOp, { op: 'create' }>;
+
+function extractMultiLineHeading(rawContent: string): string | null {
+  const lines = rawContent
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return null;
+  const candidate = lines[0]!.replace(/[:：]+$/, '').trim();
+  if (
+    candidate.length < 2 ||
+    candidate.length > 36 ||
+    /^https?:\/\//i.test(candidate) ||
+    /^[-*•]\s/.test(candidate) ||
+    /^\d+[.)、]\s/.test(candidate)
+  ) {
+    return null;
+  }
+  return candidate;
+}
+
+function createRank(op: AnyCreateOp): number {
+  return (
+    (op.category === 'idea' || op.category === 'reference' ? 4 : 0) +
+    (op.steps && op.steps.length > 0 ? 2 : 0) +
+    (op.analysis?.trim() ? 1 : 0)
+  );
+}
+
+function dedupeStepInputs(inputs: StepInput[], excludeTitleLower?: string): StepInput[] {
+  const seen = new Set<string>();
+  if (excludeTitleLower) seen.add(excludeTitleLower);
+  const out: StepInput[] = [];
+  for (const raw of inputs) {
+    const title = (typeof raw === 'string' ? raw : raw.title).trim();
+    if (!title) continue;
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(typeof raw === 'string' ? title : { ...raw, title });
+    if (out.length >= MAX_TASK_STEPS) break;
+  }
+  return out;
+}
+
+/**
+ * 防误拆保护：当单条长日志/多要点笔记被 AI 一次性拆成多张同源平级 create 时，
+ * 自动收拢为一张主卡，并将拆散的行动点并入该卡的 steps 清单。
+ */
+function collapseSameLogCreates(
+  ops: ReadonlyArray<AnyPatchOp>,
+  pendingLogs: PendingLogRow[],
+  warnings: string[],
+): AnyPatchOp[] {
+  const logContentById = new Map(pendingLogs.map((l) => [l.id, l.content]));
+  const groupMap = new Map<number, number[]>();
+
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!;
+    if (
+      op.op === 'create' &&
+      op.source_log_id !== undefined &&
+      logContentById.has(op.source_log_id) &&
+      !op.parent_task_id
+    ) {
+      const list = groupMap.get(op.source_log_id) ?? [];
+      list.push(i);
+      groupMap.set(op.source_log_id, list);
+    }
+  }
+
+  const replacements = new Map<number, AnyCreateOp>();
+  const droppedIndices = new Set<number>();
+
+  for (const [logId, indices] of groupMap.entries()) {
+    if (indices.length < 2) continue;
+
+    const rawContent = (logContentById.get(logId) ?? '').trim();
+    const creates = indices.map((idx) => ops[idx] as AnyCreateOp);
+    const umbrellaIndices = indices.filter((_, pos) => createRank(creates[pos]!) > 0);
+    const hasUmbrella = umbrellaIndices.length > 0;
+    const isMultiLineExplosion =
+      indices.length >= 3 &&
+      (/\r?\n/.test(rawContent) || rawContent.length >= 80) &&
+      !creates.every((c) => c.is_focus === true);
+
+    if (!hasUmbrella && !isMultiLineExplosion) {
+      continue;
+    }
+
+    let primaryPos = 0;
+    let title: string;
+    let rawSteps: StepInput[];
+
+    if (hasUmbrella) {
+      let bestRank = -1;
+      for (let pos = 0; pos < creates.length; pos++) {
+        const r = createRank(creates[pos]!);
+        if (r > bestRank) {
+          bestRank = r;
+          primaryPos = pos;
+        }
+      }
+      const primary = creates[primaryPos]!;
+      const others = creates.filter((_, pos) => pos !== primaryPos);
+      title = primary.title;
+      rawSteps = dedupeStepInputs(
+        [...(primary.steps ?? []), ...others.map((o) => o.title)],
+        primary.title.trim().toLowerCase(),
+      );
+    } else {
+      const primary = creates[0]!;
+      title = extractMultiLineHeading(rawContent) ?? primary.title;
+      rawSteps = dedupeStepInputs(creates.map((c) => c.title));
+    }
+
+    const primary = creates[primaryPos]!;
+    const others = creates.filter((_, pos) => pos !== primaryPos);
+    const existingContext = (primary.context ?? '').trim();
+    const mergedContext =
+      existingContext.length < rawContent.length ? rawContent : existingContext;
+
+    let mergedAnalysis = primary.analysis?.trim() ?? '';
+    if (!mergedAnalysis) {
+      const otherAnalyses: string[] = [];
+      const seenAnalysis = new Set<string>();
+      for (const o of others) {
+        const a = o.analysis?.trim();
+        if (!a || seenAnalysis.has(a)) continue;
+        seenAnalysis.add(a);
+        otherAnalyses.push(a);
+      }
+      if (otherAnalyses.length > 0) {
+        const joined = otherAnalyses.join('；');
+        mergedAnalysis = joined.length > 160 ? joined.slice(0, 160) : joined;
+      }
+    }
+
+    const mergedDueDate =
+      primary.due_date ?? others.find((o) => o.due_date)?.due_date ?? null;
+    const mergedFocus = creates.some((c) => c.is_focus === true)
+      ? true
+      : primary.is_focus;
+
+    const merged: AnyCreateOp = {
+      ...primary,
+      title,
+      context: mergedContext,
+      ...(mergedAnalysis ? { analysis: mergedAnalysis } : {}),
+      steps: rawSteps,
+      due_date: mergedDueDate,
+      ...(mergedFocus !== undefined ? { is_focus: mergedFocus } : {}),
+    };
+
+    replacements.set(indices[0]!, merged);
+    for (const idx of indices.slice(1)) {
+      droppedIndices.add(idx);
+    }
+
+    const warn = `日志 #${logId} 触发防误拆保护：已将 ${indices.length} 条同源建卡收拢至「${merged.title}」的步骤清单`;
+    console.warn(`[reducer] ${warn}`);
+    warnings.push(warn);
+  }
+
+  if (replacements.size === 0 && droppedIndices.size === 0) {
+    return [...ops];
+  }
+
+  const collapsed: AnyPatchOp[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    if (droppedIndices.has(i)) continue;
+    collapsed.push(replacements.get(i) ?? ops[i]!);
+  }
+  return collapsed;
+}
+
 export function applyReducerResult(
   db: DatabaseSync,
   pendingLogs: PendingLogRow[],
@@ -325,6 +507,8 @@ export function applyReducerResult(
   const warnings: string[] = [];
   let appliedOps = 0;
 
+  const effectiveOps = collapseSameLogCreates(result.ops, pendingLogs, warnings);
+
   const addSummary = (logId: number, text: string) => {
     const list = summaryMap.get(logId) ?? [];
     list.push(text);
@@ -338,8 +522,8 @@ export function applyReducerResult(
     );
     const findParentStmt = db.prepare('SELECT id FROM tasks WHERE id = ?');
 
-    for (let opIndex = 0; opIndex < result.ops.length; opIndex++) {
-      const op = result.ops[opIndex]!;
+    for (let opIndex = 0; opIndex < effectiveOps.length; opIndex++) {
+      const op = effectiveOps[opIndex]!;
 
       if (op.source_log_id !== undefined && !batchLogIds.has(op.source_log_id)) {
         const msg = `跳过不在当前批次的 source_log_id=${op.source_log_id}`;

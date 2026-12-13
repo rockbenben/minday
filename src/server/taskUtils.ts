@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { StepInput, TaskCategory, TaskItem, TaskStatus, TaskStep } from '../shared/types.js';
 
+export const MAX_TASK_STEPS = 10;
+
 export const TASK_SELECT_SQL = `
   SELECT
     t.id,
@@ -48,15 +50,10 @@ export function parseTaskSteps(raw: unknown): TaskStep[] {
       const id =
         typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `s_${i + 1}`;
       const done = Boolean(rec.done);
-      const promoted =
-        typeof rec.promoted_task_id === 'string' && rec.promoted_task_id.trim()
-          ? rec.promoted_task_id.trim()
-          : null;
       out.push({
         id,
         title,
         done,
-        ...(promoted ? { promoted_task_id: promoted } : {}),
       });
     }
     return out;
@@ -86,15 +83,13 @@ export function normalizeStepInputs(
     const prev = existingByKey.get(key);
     const explicitDone = typeof raw === 'object' && raw.done !== undefined ? raw.done : undefined;
     const done = explicitDone ?? prev?.done ?? false;
-    const promoted = prev?.promoted_task_id ?? null;
 
     out.push({
       id: `s_${out.length + 1}`,
       title,
       done,
-      ...(promoted ? { promoted_task_id: promoted } : {}),
     });
-    if (out.length >= 8) break;
+    if (out.length >= MAX_TASK_STEPS) break;
   }
   return out;
 }

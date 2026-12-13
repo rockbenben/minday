@@ -23,12 +23,10 @@ export interface FocusSectionProps {
   dailyBrief: string;
   dailyBriefAt: string | null;
   tasks: TaskItem[];
-  childrenByParentId?: Map<string, TaskItem[]>;
   breakingDownId?: string | null;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onFollowUp?: (task: TaskItem) => void;
   onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
-  onPromoteStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
   onBreakdown?: (task: TaskItem) => Promise<void>;
   onCopied?: (ok: boolean) => void;
 }
@@ -52,12 +50,10 @@ export function FocusSection({
   dailyBrief,
   dailyBriefAt,
   tasks,
-  childrenByParentId,
   breakingDownId,
   onAction,
   onFollowUp,
   onToggleStep,
-  onPromoteStep,
   onBreakdown,
   onCopied,
 }: FocusSectionProps) {
@@ -113,7 +109,6 @@ export function FocusSection({
       <div className="grid grid-cols-1 gap-2.5">
         {tasks.map((task) => {
           const expanded = expandedId === task.id;
-          const derivedChildren = childrenByParentId?.get(task.id) ?? [];
           const totalSteps = task.steps.length;
           const doneSteps = task.steps.filter((s) => s.done).length;
           const nextStep = task.steps.find((s) => !s.done);
@@ -128,7 +123,7 @@ export function FocusSection({
             totalSteps > 0
               ? nextStep
                 ? `下一步：${nextStep.title}`
-                : '全部拆解步骤已完成'
+                : '全部拆解步骤已完成，可直接标记完成'
               : task.analysis.trim() || task.context.trim();
 
           return (
@@ -178,16 +173,6 @@ export function FocusSection({
                       {task.mention_count >= 2 && (
                         <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
                       )}
-                      {task.parent_task_id && (
-                        <Tag className="!m-0 text-[11px] text-zinc-400">
-                          衍生自 {task.parent_task_title ?? task.parent_task_id}
-                        </Tag>
-                      )}
-                      {derivedChildren.length > 0 && (
-                        <Tag color="cyan" className="!m-0 text-[11px]">
-                          已衍生 {derivedChildren.length}
-                        </Tag>
-                      )}
                     </div>
                   </div>
                   {!expanded && collapsedSummary && (
@@ -223,7 +208,7 @@ export function FocusSection({
                     推迟3天
                   </Button>
                   {onFollowUp && (
-                    <Tooltip title="在顶部输入框补充进度、改期或衍生子事项">
+                    <Tooltip title="在顶部输入框补充进度、改期或让 AI 调整拆解步骤">
                       <Button
                         size="small"
                         type="text"
@@ -231,7 +216,7 @@ export function FocusSection({
                         onClick={() => onFollowUp(task)}
                         className="text-zinc-400 hover:text-zinc-100"
                       >
-                        衍生/补充
+                        补充/细化
                       </Button>
                     </Tooltip>
                   )}
@@ -282,7 +267,7 @@ export function FocusSection({
                               ? domEvent.currentTarget
                               : null;
                           void copyToClipboard(
-                            formatTaskMarkdown(task, derivedChildren),
+                            formatTaskMarkdown(task),
                             anchor,
                           ).then((ok) => onCopied?.(ok));
                         } else {
@@ -306,14 +291,12 @@ export function FocusSection({
               {expanded && (
                 <TaskDetailPanel
                   task={task}
-                  derivedChildren={derivedChildren}
                   isFocus
                   focusActionLoading={busyKey === `${task.id}:unfocus`}
                   breakingDown={isBreakingDown}
                   onAction={run}
                   onFollowUp={onFollowUp}
                   onToggleStep={onToggleStep}
-                  onPromoteStep={onPromoteStep}
                   onBreakdown={onBreakdown ? handleBreakdownClick : undefined}
                   onCopied={onCopied}
                 />
