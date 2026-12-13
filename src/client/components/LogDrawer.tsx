@@ -5,6 +5,7 @@ import {
   InboxOutlined,
   RollbackOutlined,
   SearchOutlined,
+  SyncOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
@@ -32,10 +33,21 @@ const STATUS_BADGE: Record<LogProcessStatus, { text: string; color: string }> = 
 
 interface LogDrawerProps {
   open: boolean;
+  failedCount?: number;
+  syncing?: boolean;
+  refreshSeq?: number;
+  onSyncNow?: () => Promise<void>;
   onClose: () => void;
 }
 
-export function LogDrawer({ open, onClose }: LogDrawerProps) {
+export function LogDrawer({
+  open,
+  failedCount = 0,
+  syncing = false,
+  refreshSeq = 0,
+  onSyncNow,
+  onClose,
+}: LogDrawerProps) {
   const [logs, setLogs] = useState<RawLogItem[]>([]);
   const [total, setTotal] = useState(0);
   const [query, setQuery] = useState('');
@@ -45,6 +57,7 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
   const [memoryBusyId, setMemoryBusyId] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
   const [tab, setTab] = useState('logs');
+  const logsSeqRef = useRef(0);
   const memoriesSeqRef = useRef(0);
   const [msgApi, contextHolder] = message.useMessage();
 
@@ -72,16 +85,23 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
   };
 
   const load = async (q: string, append = false) => {
+    const seq = ++logsSeqRef.current;
     setLoading(true);
     try {
       const offset = append ? logs.length : 0;
       const res = await api.getLogs({ limit: 50, offset, q: q.trim() || undefined });
-      setTotal(res.total);
-      setLogs((prev) => (append ? [...prev, ...res.logs] : res.logs));
+      if (seq === logsSeqRef.current) {
+        setTotal(res.total);
+        setLogs((prev) => (append ? [...prev, ...res.logs] : res.logs));
+      }
     } catch (err) {
-      msgApi.error((err as Error).message);
+      if (seq === logsSeqRef.current) {
+        msgApi.error((err as Error).message);
+      }
     } finally {
-      setLoading(false);
+      if (seq === logsSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -110,6 +130,18 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
       void loadMemories();
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open && refreshSeq > 0 && logs.length <= 50) {
+      void load(query, false);
+    }
+  }, [open, refreshSeq]);
+
+  const handleRetryFailed = async () => {
+    if (!onSyncNow) return;
+    await onSyncNow();
+    await load(query, false);
+  };
 
   const toggleMemory = async (memory: MemoryItem) => {
     setMemoryBusyId(memory.id);
@@ -262,20 +294,33 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
       size="large"
       styles={{ body: { padding: '8px 16px 16px' } }}
       extra={
-        <Dropdown
-          trigger={['click']}
-          menu={{
-            items: [
-              { key: 'markdown', label: '导出为 Markdown (.md)' },
-              { key: 'json', label: '导出为 JSON (.json)' },
-            ],
-            onClick: ({ key }) => void handleExport(key as 'markdown' | 'json'),
-          }}
-        >
-          <Button size="small" icon={<DownloadOutlined />} loading={exporting}>
-            导出备份
-          </Button>
-        </Dropdown>
+        <div className="flex items-center gap-2">
+          {failedCount > 0 && onSyncNow && (
+            <Button
+              size="small"
+              danger
+              icon={<SyncOutlined />}
+              loading={syncing}
+              onClick={() => void handleRetryFailed()}
+            >
+              重试失败 ({failedCount})
+            </Button>
+          )}
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                { key: 'markdown', label: '导出为 Markdown (.md)' },
+                { key: 'json', label: '导出为 JSON (.json)' },
+              ],
+              onClick: ({ key }) => void handleExport(key as 'markdown' | 'json'),
+            }}
+          >
+            <Button size="small" icon={<DownloadOutlined />} loading={exporting}>
+              导出备份
+            </Button>
+          </Dropdown>
+        </div>
       }
     >
       {contextHolder}

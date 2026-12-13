@@ -503,6 +503,54 @@ describe('client autofill protection', () => {
       }),
     );
     expect(externalDispatchingHtml).toContain('派发中...');
+
+    const otherTask: TaskItem = {
+      id: 't_901',
+      title: '另一个待办任务',
+      context: '',
+      category: 'action',
+      analysis: '',
+      steps: [],
+      status: 'active',
+      due_date: null,
+      snooze_until: null,
+      mention_count: 1,
+      is_focus: 0,
+      zombie_reason: null,
+      parent_task_id: null,
+      parent_task_title: null,
+      source_log_id: 1,
+      source_log_content: null,
+      created_at: '2026-12-13T10:00:00+08:00',
+      updated_at: '2026-12-13T10:00:00+08:00',
+    };
+    const busyFocusHtml = renderToStaticMarkup(
+      React.createElement(FocusSection, {
+        today: '2026-12-13',
+        dailyBrief: '',
+        dailyBriefAt: null,
+        tasks: [{ ...otherTask, is_focus: 1 }],
+        breakingDownId: 't_other',
+        onAction: async () => undefined,
+        onBreakdown: async () => undefined,
+      }),
+    );
+    expect(busyFocusHtml).toContain('另一个待办任务');
+
+    const busyListHtml = renderToStaticMarkup(
+      React.createElement(TaskList, {
+        today: '2026-12-13',
+        activeTasks: [otherTask],
+        snoozedTasks: [],
+        archivedTasks: [],
+        hasFocusTasks: false,
+        hasAnyTasks: true,
+        breakingDownId: 't_other',
+        onAction: async () => undefined,
+        onBreakdown: async () => undefined,
+      }),
+    );
+    expect(busyListHtml).toContain('另一个待办任务');
   });
 
   it('enforces source-level regression guards across client components and CSS', () => {
@@ -522,6 +570,15 @@ describe('client autofill protection', () => {
     const appSource = fs.readFileSync(path.join(CLIENT_DIR, 'App.tsx'), 'utf8');
     expect(appSource).toContain("select={{ autoComplete: 'off' }}");
     expect(appSource).toContain("input={{ autoComplete: 'off' }}");
+    expect(appSource).toContain('breakingDownRef');
+    expect(appSource).toMatch(/onClick=\{\(\)\s*=>\s*\{\s*if\s*\(undoTimerRef\.current\)/s);
+
+    const logDrawerSource = fs.readFileSync(
+      path.join(CLIENT_DIR, 'components/LogDrawer.tsx'),
+      'utf8',
+    );
+    expect(logDrawerSource).toContain('logsSeqRef');
+    expect(logDrawerSource).toContain('重试失败');
 
     const cssSource = fs.readFileSync(path.join(CLIENT_DIR, 'index.css'), 'utf8');
     expect(cssSource).toMatch(/\.secret-input-masked\s*\{[^}]*-webkit-text-security:\s*disc/s);

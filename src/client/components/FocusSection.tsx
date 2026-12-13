@@ -64,6 +64,7 @@ export function FocusSection({
     briefDate && briefDate !== today ? `${briefDate.slice(5)} 摘要：${dailyBrief}` : dailyBrief;
 
   const run = async (task: TaskItem, action: TaskAction) => {
+    if (busyKey?.startsWith(`${task.id}:`)) return;
     const key = `${task.id}:${action}`;
     setBusyKey(key);
     try {
@@ -114,6 +115,7 @@ export function FocusSection({
           const nextStep = task.steps.find((s) => !s.done);
           const hasBreakdown = Boolean(task.analysis.trim() || totalSteps > 0);
           const isBreakingDown = breakingDownId === task.id;
+          const taskBusy = busyKey?.startsWith(`${task.id}:`) ?? false;
           const moreBusy =
             busyKey === `${task.id}:unfocus` ||
             busyKey === `${task.id}:drop` ||
@@ -195,6 +197,7 @@ export function FocusSection({
                     ghost
                     icon={<CheckOutlined />}
                     loading={busyKey === `${task.id}:complete`}
+                    disabled={taskBusy && busyKey !== `${task.id}:complete`}
                     onClick={() => void run(task, 'complete')}
                   >
                     完成
@@ -203,6 +206,7 @@ export function FocusSection({
                     size="small"
                     icon={<ClockCircleOutlined />}
                     loading={busyKey === `${task.id}:snooze_3d`}
+                    disabled={taskBusy && busyKey !== `${task.id}:snooze_3d`}
                     onClick={() => void run(task, 'snooze_3d')}
                   >
                     推迟3天
@@ -230,7 +234,7 @@ export function FocusSection({
                                 key: 'breakdown',
                                 icon: <ThunderboltOutlined />,
                                 label: hasBreakdown ? 'AI 重新拆解' : 'AI 拆解分析',
-                                disabled: isBreakingDown,
+                                disabled: Boolean(breakingDownId),
                               },
                             ]
                           : []),
@@ -243,19 +247,19 @@ export function FocusSection({
                           key: 'unfocus',
                           icon: <RollbackOutlined />,
                           label: '移出今日焦点',
-                          disabled: moreBusy,
+                          disabled: taskBusy,
                         },
                         {
                           key: 'drop',
                           icon: <CloseOutlined />,
                           label: '放弃任务',
-                          disabled: moreBusy,
+                          disabled: taskBusy,
                         },
                         {
                           key: 'ignore',
                           icon: <StopOutlined />,
                           label: '标为误识别',
-                          disabled: moreBusy,
+                          disabled: taskBusy,
                         },
                       ],
                       onClick: ({ key, domEvent }) => {
@@ -294,6 +298,7 @@ export function FocusSection({
                   isFocus
                   focusActionLoading={busyKey === `${task.id}:unfocus`}
                   breakingDown={isBreakingDown}
+                  breakdownDisabled={Boolean(breakingDownId)}
                   onAction={run}
                   onFollowUp={onFollowUp}
                   onToggleStep={onToggleStep}

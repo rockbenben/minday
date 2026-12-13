@@ -20,6 +20,7 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
   if (tasks.length === 0) return null;
 
   const run = async (task: TaskItem, action: TaskAction) => {
+    if (busyKey?.startsWith(`${task.id}:`)) return;
     const key = `${task.id}:${action}`;
     setBusyKey(key);
     try {
@@ -39,7 +40,9 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
       </div>
 
       <div className="space-y-2">
-        {tasks.map((task) => (
+        {tasks.map((task) => {
+          const taskBusy = busyKey?.startsWith(`${task.id}:`) ?? false;
+          return (
           <div
             key={task.id}
             className="rounded-xl border border-amber-500/25 bg-amber-950/15 p-3.5"
@@ -68,6 +71,7 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
                   ghost
                   icon={<CheckOutlined />}
                   loading={busyKey === `${task.id}:complete`}
+                  disabled={taskBusy && busyKey !== `${task.id}:complete`}
                   onClick={() => void run(task, 'complete')}
                 >
                   完成
@@ -76,6 +80,7 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
                   size="small"
                   icon={<ClockCircleOutlined />}
                   loading={busyKey === `${task.id}:snooze_7d`}
+                  disabled={taskBusy && busyKey !== `${task.id}:snooze_7d`}
                   onClick={() => void run(task, 'snooze_7d')}
                 >
                   推迟一周
@@ -98,6 +103,7 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
                   type="text"
                   icon={<CloseOutlined />}
                   loading={busyKey === `${task.id}:drop`}
+                  disabled={taskBusy && busyKey !== `${task.id}:drop`}
                   onClick={() => void run(task, 'drop')}
                   className="text-zinc-400"
                 >
@@ -106,7 +112,8 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

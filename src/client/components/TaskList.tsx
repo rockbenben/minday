@@ -97,6 +97,7 @@ export function TaskList({
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const run = async (task: TaskItem, action: TaskAction) => {
+    if (busyKey?.startsWith(`${task.id}:`)) return;
     const key = `${task.id}:${action}`;
     setBusyKey(key);
     try {
@@ -295,6 +296,7 @@ export function TaskList({
                 const nextStep = task.steps.find((s) => !s.done);
                 const hasBreakdown = Boolean(task.analysis.trim() || totalSteps > 0);
                 const isBreakingDown = breakingDownId === task.id;
+                const taskBusy = busyKey?.startsWith(`${task.id}:`) ?? false;
 
                 const moreBusy =
                   busyKey === `${task.id}:focus` ||
@@ -309,7 +311,7 @@ export function TaskList({
                           key: 'breakdown',
                           icon: <ThunderboltOutlined />,
                           label: hasBreakdown ? 'AI 重新拆解' : 'AI 拆解分析',
-                          disabled: isBreakingDown,
+                          disabled: Boolean(breakingDownId),
                         },
                       ]
                     : []),
@@ -322,25 +324,25 @@ export function TaskList({
                     key: 'focus',
                     icon: <PushpinOutlined />,
                     label: '置顶今日焦点',
-                    disabled: moreBusy,
+                    disabled: taskBusy,
                   },
                   {
                     key: 'snooze_3d',
                     icon: <ClockCircleOutlined />,
                     label: '推迟 3 天',
-                    disabled: moreBusy,
+                    disabled: taskBusy,
                   },
                   {
                     key: 'drop',
                     icon: <CloseOutlined />,
                     label: '放弃任务',
-                    disabled: moreBusy,
+                    disabled: taskBusy,
                   },
                   {
                     key: 'ignore',
                     icon: <StopOutlined />,
                     label: '标为误识别',
-                    disabled: moreBusy,
+                    disabled: taskBusy,
                   },
                 ];
 
@@ -439,6 +441,7 @@ export function TaskList({
                           type="text"
                           icon={<CheckOutlined />}
                           loading={busyKey === `${task.id}:complete`}
+                          disabled={taskBusy && busyKey !== `${task.id}:complete`}
                           onClick={() => void run(task, 'complete')}
                           className="text-emerald-400 hover:text-emerald-300"
                         >
@@ -484,6 +487,7 @@ export function TaskList({
                         isFocus={false}
                         focusActionLoading={busyKey === `${task.id}:focus`}
                         breakingDown={isBreakingDown}
+                        breakdownDisabled={Boolean(breakingDownId)}
                         onAction={run}
                         onFollowUp={onFollowUp}
                         onToggleStep={onToggleStep}

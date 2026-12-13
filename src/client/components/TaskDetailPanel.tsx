@@ -18,6 +18,7 @@ export interface TaskDetailPanelProps {
   isFocus: boolean;
   focusActionLoading?: boolean;
   breakingDown?: boolean;
+  breakdownDisabled?: boolean;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onFollowUp?: (task: TaskItem) => void;
   onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
@@ -30,6 +31,7 @@ export function TaskDetailPanel({
   isFocus,
   focusActionLoading,
   breakingDown,
+  breakdownDisabled,
   onAction,
   onFollowUp,
   onToggleStep,
@@ -151,6 +153,7 @@ export function TaskDetailPanel({
             type="link"
             icon={<ThunderboltOutlined />}
             loading={breakingDown}
+            disabled={breakdownDisabled && !breakingDown}
             className="!px-0 !text-xs text-emerald-400"
             onClick={() => void onBreakdown(task)}
           >

@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { ReviewTypeSchema } from '../../shared/types.js';
 import { dispatchExternalAgentWebhook, enqueueAgentJob } from '../agentJobs.js';
 import type { AiJobQueue } from '../ai/queue.js';
+import { LlmCallError } from '../ai/protocols.js';
 import type { LlmCaller } from '../ai/reducer.js';
 import { runReview } from '../ai/reviewer.js';
 import { readAiMode } from '../ai/settings.js';
@@ -128,7 +129,7 @@ export function createReviewRoutes(
       opts.events?.emit('dashboard');
       return c.json(result);
     } catch (err) {
-      return c.json({ error: (err as Error).message }, 400);
+      return c.json({ error: (err as Error).message }, err instanceof LlmCallError ? 502 : 400);
     }
   });
 

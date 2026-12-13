@@ -127,3 +127,99 @@ describe('OpenCode Go sessionHeader handling', () => {
     expect(headersAt(3)['user-agent']).toBe('minday/1.0');
   });
 });
+
+describe('callLlm transient retry and error formatting', () => {
+  const endpoint: AiEndpoint = {
+    protocol: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test-123',
+    model: 'gpt-4o-mini',
+  };
+
+  it('automatically retries once on transient HTTP 502 and succeeds on attempt 2', async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            type: 'about:blank',
+            title: 'Bad Gateway',
+            status: 502,
+            detail: 'Upstream request failed.',
+          }),
+          { status: 502, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'retry ok' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const reply = await callLlm(endpoint, [{ role: 'user', content: 'hi' }], {
+      fetchFn: fetchMock as unknown as typeof fetch,
+      retryDelayMs: 5,
+    });
+    expect(reply).toBe('retry ok');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('formats RFC 7807 error JSON cleanly after exhausting retries', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          type: 'about:blank',
+          title: 'Bad Gateway',
+          status: 502,
+          detail: 'Upstream request failed.',
+        }),
+        { status: 502, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    await expect(
+      callLlm(endpoint, [{ role: 'user', content: 'hi' }], {
+        fetchFn: fetchMock as unknown as typeof fetch,
+        retryDelayMs: 5,
+      }),
+    ).rejects.toThrow('服务商暂时故障（HTTP 502）：Bad Gateway · Upstream request failed.');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry non-retryable HTTP 401 errors', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ error: { message: 'Invalid API key' } }),
+        { status: 401, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    await expect(
+      callLlm(endpoint, [{ role: 'user', content: 'hi' }], {
+        fetchFn: fetchMock as unknown as typeof fetch,
+        retryDelayMs: 5,
+      }),
+    ).rejects.toThrow('密钥被拒绝（HTTP 401）：Invalid API key');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps testAiConnection single-attempt without auto-retry on 502', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ title: 'Bad Gateway', detail: 'Upstream request failed.' }),
+        { status: 502, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    const res = await testAiConnection(endpoint, {
+      fetchFn: fetchMock as unknown as typeof fetch,
+      retryDelayMs: 5,
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toBe('服务商暂时故障（HTTP 502）：Bad Gateway · Upstream request failed.');
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

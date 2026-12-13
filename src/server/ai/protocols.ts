@@ -118,9 +118,93 @@ export interface CallLlmOptions {
   signal?: AbortSignal;
   inDocker?: boolean;
   sessionId?: string;
+  retries?: number;
+  retryDelayMs?: number;
+}
+
+function summarizeErrorBody(rawText: string): string {
+  const collapsed = rawText.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  try {
+    const parsed = JSON.parse(rawText) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.error === 'string' && obj.error.trim()) {
+        return obj.error.trim().slice(0, 240);
+      }
+      if (
+        obj.error &&
+        typeof obj.error === 'object' &&
+        !Array.isArray(obj.error) &&
+        typeof (obj.error as { message?: unknown }).message === 'string' &&
+        (obj.error as { message: string }).message.trim()
+      ) {
+        return (obj.error as { message: string }).message.trim().slice(0, 240);
+      }
+      const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+      const detail = typeof obj.detail === 'string' ? obj.detail.trim() : '';
+      if (title || detail) {
+        const combined =
+          title && detail && !detail.includes(title) && !title.includes(detail)
+            ? `${title} · ${detail}`
+            : detail || title;
+        return combined.slice(0, 240);
+      }
+      if (typeof obj.message === 'string' && obj.message.trim()) {
+        return obj.message.trim().slice(0, 240);
+      }
+    }
+  } catch {
+    // 非 JSON 响应体回退为纯文本摘要
+  }
+  return collapsed.slice(0, 240);
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  if (ms <= 0) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export async function callLlm(
+  endpoint: AiEndpoint,
+  messages: ChatMessage[],
+  opts: CallLlmOptions = {},
+): Promise<string> {
+  const maxRetries = Math.max(0, Math.trunc(opts.retries ?? 1));
+  const retryDelayMs = opts.retryDelayMs ?? 1200;
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await callLlmOnce(endpoint, messages, opts);
+    } catch (err) {
+      const shouldRetry =
+        err instanceof LlmCallError &&
+        err.retryable &&
+        attempt < maxRetries &&
+        !opts.signal?.aborted;
+      if (!shouldRetry) {
+        throw err;
+      }
+      const ok = await sleepAbortable(retryDelayMs * (attempt + 1), opts.signal);
+      if (!ok) {
+        throw err;
+      }
+    }
+  }
+}
+
+async function callLlmOnce(
   endpoint: AiEndpoint,
   messages: ChatMessage[],
   opts: CallLlmOptions = {},
@@ -230,8 +314,11 @@ export async function callLlm(
               : res.status >= 500
                 ? '服务商暂时故障'
                 : '请求被拒绝';
+      const summary = summarizeErrorBody(rawText);
       throw new LlmCallError(
-        `${prefix}（HTTP ${res.status}）：${rawText.slice(0, 300)}`,
+        summary
+          ? `${prefix}（HTTP ${res.status}）：${summary}`
+          : `${prefix}（HTTP ${res.status}）`,
         retryableStatus,
       );
     }
@@ -292,7 +379,7 @@ export async function testAiConnection(
     const reply = await callLlm(
       endpoint,
       [{ role: 'user', content: '只回复一个字：好' }],
-      { ...opts, maxTokens: 32, timeoutMs: 25_000 },
+      { ...opts, maxTokens: 32, timeoutMs: 25_000, retries: 0 },
     );
     return { ok: true, reply: reply.trim().slice(0, 80) };
   } catch (err) {

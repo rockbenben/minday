@@ -34,8 +34,10 @@ function Workbench() {
     null,
   );
   const [breakingDownId, setBreakingDownId] = useState<string | null>(null);
+  const breakingDownRef = useRef<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
+  const [logsRefreshSeq, setLogsRefreshSeq] = useState(0);
   const [undoItem, setUndoItem] = useState<{
     taskId: string;
     title: string;
@@ -149,7 +151,12 @@ function Workbench() {
     if (typeof EventSource !== 'undefined') {
       es = new EventSource('/api/events', { withCredentials: true });
       for (const evtName of ['dashboard', 'logs', 'reviews', 'jobs', 'settings']) {
-        es.addEventListener(evtName, scheduleRefresh);
+        es.addEventListener(evtName, () => {
+          if (evtName === 'logs') {
+            setLogsRefreshSeq((n) => n + 1);
+          }
+          scheduleRefresh();
+        });
       }
     }
 
@@ -234,6 +241,11 @@ function Workbench() {
   };
 
   const handleBreakdownTask = async (task: TaskItem) => {
+    if (breakingDownRef.current) {
+      msgApi.info('已有任务正在拆解，请稍候');
+      return;
+    }
+    breakingDownRef.current = task.id;
     setBreakingDownId(task.id);
     try {
       const res = await api.breakdownTask(task.id);
@@ -250,6 +262,7 @@ function Workbench() {
     } catch (err) {
       msgApi.error((err as Error).message);
     } finally {
+      breakingDownRef.current = null;
       setBreakingDownId(null);
     }
   };
@@ -413,6 +426,10 @@ function Workbench() {
             icon={<RollbackOutlined />}
             className="!px-1 !h-auto"
             onClick={() => {
+              if (undoTimerRef.current) {
+                clearTimeout(undoTimerRef.current);
+                undoTimerRef.current = null;
+              }
               const target = undoItem;
               setUndoItem(null);
               void api
@@ -436,7 +453,14 @@ function Workbench() {
         onReviewGenerated={() => void fetchDashboard()}
       />
 
-      <LogDrawer open={logsOpen} onClose={() => setLogsOpen(false)} />
+      <LogDrawer
+        open={logsOpen}
+        failedCount={syncState.failed_count}
+        syncing={syncing}
+        refreshSeq={logsRefreshSeq}
+        onSyncNow={handleSyncNow}
+        onClose={() => setLogsOpen(false)}
+      />
 
       <SettingsDrawer
         open={settingsOpen}
