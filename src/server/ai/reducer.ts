@@ -74,6 +74,7 @@ export type LlmCaller = (
 export interface ReducerOptions extends CallLlmOptions {
   tz?: string;
   llmCaller?: LlmCaller;
+  onStart?: () => void;
   onMorePending?: () => void;
 }
 
@@ -112,6 +113,8 @@ export async function runReducerBatch(
   if (pendingLogs.length === 0) {
     return { skipped: false, processed: 0, failed: 0 };
   }
+
+  opts.onStart?.();
 
   const openTasks = db
     .prepare(

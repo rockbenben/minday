@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { allocateTaskId, ensureBootstrapSettings, openDb, setSetting } from '../src/server/db.js';
+import { AiJobQueue } from '../src/server/ai/queue.js';
 import { runReducerBatch } from '../src/server/ai/reducer.js';
 import { saveAiConfig } from '../src/server/ai/settings.js';
 
@@ -493,6 +494,279 @@ describe('Patch Ops reducer', () => {
       .prepare('SELECT title FROM tasks WHERE source_log_id = ? ORDER BY id ASC')
       .all(idPair) as Array<{ title: string }>;
     expect(pairTasks.map((t) => t.title)).toEqual(['给客户发合同', '给猫买粮']);
+
+    db.close();
+  });
+
+  it('queues mid-organize logs into a follow-up batch without resetting timers or adding redundant runs', async () => {
+    const db = setupTestDb();
+    const insertLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, created_at)
+       VALUES (?, 'web', 'pending', '2026-12-08T09:00:00+08:00')`,
+    );
+    const id1 = Number(insertLog.run('整理周报').lastInsertRowid);
+
+    const queue = new AiJobQueue({ debounceMs: 25, maxWaitMs: 120 });
+    const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    let batch1Started!: () => void;
+    const batch1StartedPromise = new Promise<void>((resolve) => {
+      batch1Started = resolve;
+    });
+    let releaseBatch1!: () => void;
+    const batch1Gate = new Promise<void>((resolve) => {
+      releaseBatch1 = resolve;
+    });
+
+    let handlerCalls = 0;
+    let startEvents = 0;
+    let batch2OpenTaskIds: string[] = [];
+
+    queue.setReduceHandler(async () => {
+      handlerCalls++;
+      const callIndex = handlerCalls;
+      await runReducerBatch(db, {
+        tz: 'Asia/Shanghai',
+        onStart: () => {
+          startEvents++;
+        },
+        onMorePending: () => queue.ensureReduceScheduled(),
+        llmCaller: async (_endpoint, messages) => {
+          if (callIndex === 1) {
+            batch1Started();
+            await batch1Gate;
+            return JSON.stringify({
+              ops: [{ op: 'create', title: '整理周报', source_log_id: id1 }],
+            });
+          }
+          const userMsg = messages[1]?.content ?? '';
+          const match = userMsg.match(/当前活跃与已延后任务：(\[.*?\])\n/);
+          if (match?.[1]) {
+            const tasks = JSON.parse(match[1]) as Array<{ id: string }>;
+            batch2OpenTaskIds = tasks.map((t) => t.id);
+          }
+          return JSON.stringify({
+            ops: [{ op: 'create', title: '补充下周计划', source_log_id: id2 }],
+          });
+        },
+      });
+    });
+
+    const firstRun = queue.triggerReduceNow();
+    await batch1StartedPromise;
+
+    // Add log 2 while batch 1 is running and let debounce fire so batch 2 enters the queue tail
+    const id2 = Number(insertLog.run('补充下周计划').lastInsertRowid);
+    queue.scheduleReduce();
+    await waitMs(45);
+
+    releaseBatch1();
+    await firstRun;
+    // Wait past debounceMs to ensure batch 2 finishes and no redundant 3rd run is scheduled
+    await waitMs(60);
+    await queue.drain();
+
+    expect(handlerCalls).toBe(2);
+    expect(startEvents).toBe(2);
+    expect(batch2OpenTaskIds).toContain('t_101');
+
+    const logs = db
+      .prepare('SELECT id, process_status FROM raw_logs ORDER BY id ASC')
+      .all() as Array<{ id: number; process_status: string }>;
+    expect(logs.map((l) => ({ ...l }))).toEqual([
+      { id: id1, process_status: 'processed' },
+      { id: id2, process_status: 'processed' },
+    ]);
+
+    db.close();
+  });
+
+  it('does not reset an already-pending debounce timer when Batch 1 ends with more pending logs', async () => {
+    const db = setupTestDb();
+    const insertLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, created_at)
+       VALUES (?, 'web', 'pending', '2026-12-08T09:00:00+08:00')`,
+    );
+    const id1 = Number(insertLog.run('任务一').lastInsertRowid);
+
+    const queue = new AiJobQueue({ debounceMs: 45, maxWaitMs: 150 });
+    const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    let batch1Started!: () => void;
+    const batch1StartedPromise = new Promise<void>((resolve) => {
+      batch1Started = resolve;
+    });
+    let releaseBatch1!: () => void;
+    const batch1Gate = new Promise<void>((resolve) => {
+      releaseBatch1 = resolve;
+    });
+
+    let handlerCalls = 0;
+    let id2 = 0;
+
+    queue.setReduceHandler(async () => {
+      handlerCalls++;
+      const callIndex = handlerCalls;
+      await runReducerBatch(db, {
+        tz: 'Asia/Shanghai',
+        onMorePending: () => queue.ensureReduceScheduled(),
+        llmCaller: async () => {
+          if (callIndex === 1) {
+            batch1Started();
+            await batch1Gate;
+            return JSON.stringify({
+              ops: [{ op: 'create', title: '任务一', source_log_id: id1 }],
+            });
+          }
+          return JSON.stringify({
+            ops: [{ op: 'create', title: '任务二', source_log_id: id2 }],
+          });
+        },
+      });
+    });
+
+    const firstRun = queue.triggerReduceNow();
+    await batch1StartedPromise;
+
+    // Schedule log 2, wait ~25ms (still before 45ms debounce), then finish Batch 1.
+    // ensureReduceScheduled() must preserve the existing timer (~20ms left) instead of resetting to 45ms.
+    id2 = Number(insertLog.run('任务二').lastInsertRowid);
+    queue.scheduleReduce();
+    await waitMs(25);
+    releaseBatch1();
+    await firstRun;
+
+    // 32ms after releaseBatch1 (~57ms after scheduleReduce), the original 45ms timer should have fired.
+    // If it had been reset to 45ms on Batch 1 end, handlerCalls would still be 1 here.
+    await waitMs(32);
+    expect(handlerCalls).toBe(2);
+
+    await waitMs(40);
+    await queue.drain();
+    expect(handlerCalls).toBe(2);
+
+    db.close();
+  });
+
+  it('keeps mid-flight logs pending when Batch 1 fails and processes them in Batch 2', async () => {
+    const db = setupTestDb();
+    const insertLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, created_at)
+       VALUES (?, 'web', 'pending', '2026-12-08T09:00:00+08:00')`,
+    );
+    const id1 = Number(insertLog.run('会失败的日志').lastInsertRowid);
+
+    const queue = new AiJobQueue({ debounceMs: 25, maxWaitMs: 120 });
+    const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    let batch1Started!: () => void;
+    const batch1StartedPromise = new Promise<void>((resolve) => {
+      batch1Started = resolve;
+    });
+    let releaseBatch1!: () => void;
+    const batch1Gate = new Promise<void>((resolve) => {
+      releaseBatch1 = resolve;
+    });
+
+    let handlerCalls = 0;
+    let id2 = 0;
+
+    queue.setReduceHandler(async () => {
+      handlerCalls++;
+      const callIndex = handlerCalls;
+      await runReducerBatch(db, {
+        tz: 'Asia/Shanghai',
+        onMorePending: () => queue.ensureReduceScheduled(),
+        llmCaller: async () => {
+          if (callIndex === 1) {
+            batch1Started();
+            await batch1Gate;
+            throw new Error('upstream timeout');
+          }
+          return JSON.stringify({
+            ops: [{ op: 'create', title: '正常任务', source_log_id: id2 }],
+          });
+        },
+      });
+    });
+
+    const firstRun = queue.triggerReduceNow();
+    await batch1StartedPromise;
+
+    id2 = Number(insertLog.run('正常任务').lastInsertRowid);
+    queue.scheduleReduce();
+
+    await waitMs(10);
+    releaseBatch1();
+    await firstRun;
+
+    await waitMs(50);
+    await queue.drain();
+
+    expect(handlerCalls).toBe(2);
+    const logs = db
+      .prepare('SELECT id, process_status, error_detail FROM raw_logs ORDER BY id ASC')
+      .all() as Array<{ id: number; process_status: string; error_detail: string | null }>;
+    expect(logs.map((l) => ({ ...l }))).toEqual([
+      { id: id1, process_status: 'failed', error_detail: 'upstream timeout' },
+      { id: id2, process_status: 'processed', error_detail: null },
+    ]);
+
+    db.close();
+  });
+
+  it('triggers follow-up batch via ensureReduceScheduled when more than 20 pending logs exist', async () => {
+    const db = setupTestDb();
+    const insertLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, created_at)
+       VALUES (?, 'web', 'pending', '2026-12-08T09:00:00+08:00')`,
+    );
+    const ids: number[] = [];
+    for (let i = 1; i <= 21; i++) {
+      ids.push(Number(insertLog.run(`批量日志 ${i}`).lastInsertRowid));
+    }
+
+    const queue = new AiJobQueue({ debounceMs: 20, maxWaitMs: 80 });
+    const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    let handlerCalls = 0;
+
+    queue.setReduceHandler(async () => {
+      handlerCalls++;
+      const callIndex = handlerCalls;
+      await runReducerBatch(db, {
+        tz: 'Asia/Shanghai',
+        onMorePending: () => queue.ensureReduceScheduled(),
+        llmCaller: async () => {
+          if (callIndex === 1) {
+            return JSON.stringify({
+              ops: ids.slice(0, 20).map((id) => ({
+                op: 'noop',
+                source_log_id: id,
+                reason: 'batch1',
+              })),
+            });
+          }
+          return JSON.stringify({
+            ops: [{ op: 'create', title: '第21条任务', source_log_id: ids[20]! }],
+          });
+        },
+      });
+    });
+
+    await queue.triggerReduceNow();
+    await waitMs(50);
+    await queue.drain();
+
+    expect(handlerCalls).toBe(2);
+    const remaining = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'pending'`)
+      .get() as { cnt: number };
+    expect(remaining.cnt).toBe(0);
+    const task = db.prepare('SELECT title, source_log_id FROM tasks').get() as {
+      title: string;
+      source_log_id: number;
+    };
+    expect({ ...task }).toEqual({ title: '第21条任务', source_log_id: ids[20]! });
 
     db.close();
   });

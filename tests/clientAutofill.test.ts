@@ -426,6 +426,46 @@ describe('client autofill protection', () => {
     );
     expect(emptyFocusBriefHtml).toContain('今日暂无焦点');
     expect(emptyFocusBriefHtml).not.toContain('今日焦点');
+
+    const processingSync: SyncState = {
+      pending_count: 2,
+      failed_count: 0,
+      last_error: null,
+      is_processing: true,
+      ai_configured: true,
+      ai_mode: 'api',
+      pending_jobs_count: 0,
+      last_agent_seen_at: null,
+      last_agent_name: null,
+    };
+
+    const processingWithPendingHtml = renderToStaticMarkup(
+      React.createElement(CaptureBox, {
+        syncState: processingSync,
+        onSubmitLog: async () => true,
+        onSyncNow: async () => undefined,
+        onOpenReviews: () => undefined,
+        onOpenLogs: () => undefined,
+        onOpenSettings: () => undefined,
+      }),
+    );
+    expect(processingWithPendingHtml).toContain('整理中...（2 条）');
+
+    const processingZeroPendingHtml = renderToStaticMarkup(
+      React.createElement(CaptureBox, {
+        syncState: {
+          ...processingSync,
+          pending_count: 0,
+        },
+        onSubmitLog: async () => true,
+        onSyncNow: async () => undefined,
+        onOpenReviews: () => undefined,
+        onOpenLogs: () => undefined,
+        onOpenSettings: () => undefined,
+      }),
+    );
+    expect(processingZeroPendingHtml).toContain('整理中...');
+    expect(processingZeroPendingHtml).not.toContain('（0 条）');
   });
 
   it('enforces source-level regression guards across client components and CSS', () => {

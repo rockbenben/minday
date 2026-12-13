@@ -1,6 +1,7 @@
 export class AiJobQueue {
   private tail: Promise<void> = Promise.resolve();
   private activeCount = 0;
+  private pendingReduceJobs = 0;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private externalDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -110,11 +111,28 @@ export class AiJobQueue {
     }
   }
 
+  private enqueueReduce(name: string): Promise<void> {
+    if (this.closed || !this.reduceHandler) {
+      return Promise.resolve();
+    }
+    this.pendingReduceJobs++;
+    const handler = this.reduceHandler;
+    return this.enqueue(name, () => {
+      this.pendingReduceJobs = Math.max(0, this.pendingReduceJobs - 1);
+      return handler();
+    });
+  }
+
+  ensureReduceScheduled(): void {
+    if (this.closed || !this.reduceHandler) return;
+    if (this.debounceTimer !== null || this.pendingReduceJobs > 0) return;
+    this.scheduleReduce();
+  }
+
   private flushScheduledReduce(): void {
     this.clearReduceTimers();
     if (this.closed || !this.reduceHandler) return;
-    const handler = this.reduceHandler;
-    void this.enqueue('reduce-debounced', handler).catch(() => undefined);
+    void this.enqueueReduce('reduce-debounced').catch(() => undefined);
   }
 
   private flushScheduledExternalNotify(): void {
@@ -128,11 +146,7 @@ export class AiJobQueue {
 
   triggerReduceNow(): Promise<void> {
     this.clearReduceTimers();
-    if (this.closed || !this.reduceHandler) {
-      return Promise.resolve();
-    }
-    const handler = this.reduceHandler;
-    return this.enqueue('reduce-immediate', handler);
+    return this.enqueueReduce('reduce-immediate');
   }
 
   async drain(): Promise<void> {

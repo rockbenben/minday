@@ -50,7 +50,8 @@ function main(): void {
   queue.setReduceHandler(async () => {
     await runReducerBatch(db, {
       tz,
-      onMorePending: () => queue.scheduleReduce(),
+      onStart: () => events.emit('dashboard'),
+      onMorePending: () => queue.ensureReduceScheduled(),
     });
     events.emit('logs');
     events.emit('dashboard');

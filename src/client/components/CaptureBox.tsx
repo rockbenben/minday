@@ -36,7 +36,9 @@ export function CaptureBox({
   const [text, setText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [queuedFeedback, setQueuedFeedback] = useState(false);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queuedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -55,22 +57,50 @@ export function CaptureBox({
   }, [prefill?.seq]);
 
   useEffect(() => {
+    if (!syncState.is_processing) {
+      setQueuedFeedback(false);
+      if (queuedTimerRef.current) {
+        clearTimeout(queuedTimerRef.current);
+        queuedTimerRef.current = null;
+      }
+    }
+  }, [syncState.is_processing]);
+
+  useEffect(() => {
     return () => {
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+      if (queuedTimerRef.current) clearTimeout(queuedTimerRef.current);
     };
   }, []);
 
   const handleSend = async () => {
     const content = text.trim();
     if (!content || submitting) return;
+    const wasProcessing = syncState.is_processing;
     setSubmitting(true);
     try {
       const saved = await onSubmitLog(content);
       if (saved) {
         setText('');
-        setJustSaved(true);
-        if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
-        savedTimerRef.current = setTimeout(() => setJustSaved(false), 1800);
+        if (wasProcessing) {
+          setJustSaved(false);
+          if (savedTimerRef.current) {
+            clearTimeout(savedTimerRef.current);
+            savedTimerRef.current = null;
+          }
+          setQueuedFeedback(true);
+          if (queuedTimerRef.current) clearTimeout(queuedTimerRef.current);
+          queuedTimerRef.current = setTimeout(() => setQueuedFeedback(false), 2500);
+        } else {
+          setQueuedFeedback(false);
+          if (queuedTimerRef.current) {
+            clearTimeout(queuedTimerRef.current);
+            queuedTimerRef.current = null;
+          }
+          setJustSaved(true);
+          if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+          savedTimerRef.current = setTimeout(() => setJustSaved(false), 1800);
+        }
       }
     } finally {
       setSubmitting(false);
@@ -79,10 +109,14 @@ export function CaptureBox({
 
   const renderStatusPill = () => {
     if (syncState.is_processing) {
+      const countSuffix = syncState.pending_count > 0 ? `（${syncState.pending_count} 条）` : '';
       return (
         <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300">
           <LoadingOutlined spin />
-          <span>整理中...</span>
+          <span>
+            整理中...{countSuffix}
+            {queuedFeedback ? ' · 已记下，排入下一批' : ''}
+          </span>
         </span>
       );
     }
