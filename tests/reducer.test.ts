@@ -151,4 +151,118 @@ describe('Patch Ops reducer', () => {
 
     db.close();
   });
+
+  it('supports create.is_focus promotion, 3-focus cap merging, daily_focus_ids: [] reset, and memory summary previews', async () => {
+    const db = setupTestDb();
+    const insertLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, created_at)
+       VALUES (?, 'web', 'pending', '2026-12-13T10:00:00+08:00')`,
+    );
+
+    const longMemory =
+      '这周三到周五要出差去上海拜访客户，白天基本在外面跑现场，晚上才会回到酒店看电脑和回复消息，周末尽量不要安排任何额外的杂事和会议。';
+    const shortMemory = '平时晚间九点后不看工作消息';
+    const id1 = Number(insertLog.run('今天必须把报销单交了').lastInsertRowid);
+    const id2 = Number(insertLog.run('steam 游戏发布准备').lastInsertRowid);
+    const id3 = Number(insertLog.run(longMemory).lastInsertRowid);
+    const id3b = Number(insertLog.run(shortMemory).lastInsertRowid);
+
+    // Seed an existing daily_brief to ensure omitting daily_brief preserves it
+    setSetting(db, 'daily_brief', '先完成报销与重点跟进');
+
+    const res1 = await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [
+            {
+              op: 'create',
+              title: '提交报销单',
+              due_date: '2026-12-13',
+              is_focus: true,
+              source_log_id: id1,
+            },
+            {
+              op: 'create',
+              title: 'Steam 游戏发布准备',
+              due_date: null,
+              source_log_id: id2,
+            },
+            {
+              op: 'add_memory',
+              content: longMemory,
+              source_log_id: id3,
+            },
+            {
+              op: 'add_memory',
+              content: shortMemory,
+              source_log_id: id3b,
+            },
+          ],
+        }),
+    });
+    expect(res1.processed).toBe(4);
+
+    const t101 = db.prepare('SELECT is_focus FROM tasks WHERE id = ?').get('t_101') as {
+      is_focus: number;
+    };
+    const t102 = db.prepare('SELECT is_focus FROM tasks WHERE id = ?').get('t_102') as {
+      is_focus: number;
+    };
+    expect(t101.is_focus).toBe(1);
+    expect(t102.is_focus).toBe(0);
+
+    // Omitting daily_brief preserves existing brief
+    const briefRow = db
+      .prepare("SELECT value FROM settings WHERE key = 'daily_brief'")
+      .get() as { value: string };
+    expect(briefRow.value).toBe('先完成报销与重点跟进');
+
+    // add_memory ai_summary includes preview truncated at 60 chars with ellipsis
+    const memLog = db
+      .prepare('SELECT ai_summary FROM raw_logs WHERE id = ?')
+      .get(id3) as { ai_summary: string };
+    expect(memLog.ai_summary).toBe(`沉淀记忆：${longMemory.slice(0, 60)}…`);
+    const shortMemLog = db
+      .prepare('SELECT ai_summary FROM raw_logs WHERE id = ?')
+      .get(id3b) as { ai_summary: string };
+    expect(shortMemLog.ai_summary).toBe(`沉淀记忆：${shortMemory}`);
+
+    // Merging create.is_focus: true with existing focus enforces max 3
+    const id4 = Number(insertLog.run('今天再补两件急事和一件第三急事').lastInsertRowid);
+    const res2 = await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [
+            { op: 'create', title: '急事二', is_focus: true, source_log_id: id4 },
+            { op: 'create', title: '急事三', is_focus: true, source_log_id: id4 },
+            { op: 'create', title: '急事四', is_focus: true, source_log_id: id4 },
+          ],
+        }),
+    });
+    expect(res2.processed).toBe(1);
+    const focusAfterCap = db
+      .prepare(`SELECT id FROM tasks WHERE is_focus = 1 ORDER BY id ASC`)
+      .all() as Array<{ id: string }>;
+    expect(focusAfterCap.map((r) => r.id)).toEqual(['t_103', 't_104', 't_105']);
+
+    // daily_focus_ids: [] combined with create.is_focus: true keeps only newly created focus
+    const id5 = Number(insertLog.run('改一下今日唯一焦点').lastInsertRowid);
+    const res3 = await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [{ op: 'create', title: '唯一新焦点', is_focus: true, source_log_id: id5 }],
+          daily_focus_ids: [],
+        }),
+    });
+    expect(res3.processed).toBe(1);
+    const focusAfterReset = db
+      .prepare(`SELECT id FROM tasks WHERE is_focus = 1 ORDER BY id ASC`)
+      .all() as Array<{ id: string }>;
+    expect(focusAfterReset.map((r) => r.id)).toEqual(['t_106']);
+
+    db.close();
+  });
 });

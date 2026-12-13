@@ -27,6 +27,7 @@ interface TaskListProps {
   activeTasks: TaskItem[];
   snoozedTasks: TaskItem[];
   archivedTasks: TaskItem[];
+  hasFocusTasks: boolean;
   hasAnyTasks: boolean;
   syncState?: SyncState;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
@@ -48,6 +49,7 @@ export function TaskList({
   activeTasks,
   snoozedTasks,
   archivedTasks,
+  hasFocusTasks,
   hasAnyTasks,
   syncState,
   onAction,
@@ -81,10 +83,18 @@ export function TaskList({
   return (
     <div className="space-y-6">
       <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400 m-0">
-            其余活跃事项 {activeTasks.length > 0 ? `(${activeTasks.length})` : ''}
-          </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400 m-0">
+              {hasFocusTasks ? '其余待办' : '待办清单'}{' '}
+              {activeTasks.length > 0 ? `(${activeTasks.length})` : ''}
+            </h2>
+            {activeTasks.length > 0 && (
+              <span className="text-[11px] text-zinc-500">
+                {hasFocusTasks ? '未排入今日焦点' : '准备做 · 暂未排入今日焦点'}
+              </span>
+            )}
+          </div>
         </div>
 
         {activeTasks.length === 0 ? (
@@ -149,7 +159,9 @@ export function TaskList({
               </div>
             )
           ) : (
-            <div className="text-xs text-zinc-500 py-2">暂无其他活跃任务</div>
+            <div className="text-xs text-zinc-500 py-2">
+              {hasFocusTasks ? '暂无其余待办' : '暂无活跃待办'}
+            </div>
           )
         ) : (
           <>

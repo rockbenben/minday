@@ -288,6 +288,7 @@ export function applyReducerResult(
   const auditLogsToSummarize: number[] = [];
   const summaryMap = new Map<number, string[]>();
   const createdTasks: Array<{ op_index: number; id: string; title: string }> = [];
+  const createdFocusIds: string[] = [];
   const warnings: string[] = [];
   let appliedOps = 0;
 
@@ -348,6 +349,9 @@ export function applyReducerResult(
         );
         addSummary(sourceLogId, `新建：${op.title}`);
         createdTasks.push({ op_index: opIndex, id, title: op.title });
+        if (op.is_focus === true) {
+          createdFocusIds.push(id);
+        }
         appliedOps++;
         continue;
       }
@@ -369,7 +373,8 @@ export function applyReducerResult(
              LIMIT -1 OFFSET ?
            )`,
         ).run(MAX_ACTIVE_MEMORIES);
-        addSummary(sourceLogId, '沉淀记忆');
+        const preview = op.content.length > 60 ? `${op.content.slice(0, 60)}…` : op.content;
+        addSummary(sourceLogId, `沉淀记忆：${preview}`);
         appliedOps++;
         continue;
       }
@@ -521,6 +526,12 @@ export function applyReducerResult(
     if (result.daily_focus_ids !== undefined) {
       if (result.daily_focus_ids.length === 0) {
         db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
+        if (createdFocusIds.length > 0) {
+          const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
+          for (const id of createdFocusIds.slice(0, 3)) {
+            markStmt.run(id);
+          }
+        }
       } else {
         const candidateIds = [...new Set(result.daily_focus_ids)].slice(0, 3);
         const validIds: string[] = [];
@@ -534,13 +545,30 @@ export function applyReducerResult(
             warnings.push(`daily_focus_ids 中 ${id} 不存在或非活跃状态，已忽略`);
           }
         }
-        if (validIds.length > 0) {
+        const nextFocusIds = [...new Set([...validIds, ...createdFocusIds])].slice(0, 3);
+        if (nextFocusIds.length > 0) {
           db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
           const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
-          for (const id of validIds) {
+          for (const id of nextFocusIds) {
             markStmt.run(id);
           }
         }
+      }
+    } else if (createdFocusIds.length > 0) {
+      const existingFocus = db
+        .prepare(
+          `SELECT id FROM tasks
+           WHERE status = 'active' AND is_focus = 1
+           ORDER BY due_date IS NULL ASC, due_date ASC, updated_at DESC`,
+        )
+        .all() as Array<{ id: string }>;
+      const nextFocusIds = [
+        ...new Set([...createdFocusIds, ...existingFocus.map((r) => r.id)]),
+      ].slice(0, 3);
+      db.prepare('UPDATE tasks SET is_focus = 0 WHERE is_focus = 1').run();
+      const markStmt = db.prepare('UPDATE tasks SET is_focus = 1 WHERE id = ?');
+      for (const id of nextFocusIds) {
+        markStmt.run(id);
       }
     }
 

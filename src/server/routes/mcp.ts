@@ -154,6 +154,11 @@ const MCP_TOOLS: McpToolDef[] = [
               context: { type: 'string' },
               context_append: { type: 'string' },
               due_date: { type: ['string', 'null'] },
+              is_focus: {
+                type: 'boolean',
+                description:
+                  'For create op only: set true ONLY if this new task is urgent / explicitly for today (max 3 focus tasks total). Omit or false for non-urgent/someday tasks.',
+              },
               snooze_until: { type: 'string' },
               reopen: { type: 'boolean' },
               increment_mention: { type: 'boolean' },
@@ -168,7 +173,11 @@ const MCP_TOOLS: McpToolDef[] = [
         },
         processed_log_ids: { type: 'array', items: { type: 'integer' } },
         daily_focus_ids: { type: 'array', items: { type: 'string' }, description: 'Up to 3 active task IDs; [] clears focus' },
-        daily_brief: { type: 'string', description: 'Short daily brief <=45 chars' },
+        daily_brief: {
+          type: 'string',
+          description:
+            'Short summary of today\'s focus/rhythm (<=45 chars). Omit when focus did not change; never write operation changelogs like "新增 XXX 任务".',
+        },
         job_id: { type: 'integer', description: 'Optional agent job ID to mark done' },
         agent_name: { type: 'string' },
       },

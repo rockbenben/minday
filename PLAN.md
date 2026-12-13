@@ -194,6 +194,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     title: z.string().min(1),
     context: z.string().default(''),
     due_date: DateStrSchema.nullable().optional(),
+    is_focus: z.boolean().optional(),
     source_log_id: z.number().int(),
   }),
   z.object({
@@ -251,7 +252,7 @@ export const ReducerResponseSchema = z.object({
     * 不存在的 `task_id`、`memory_id` 或不在本批次的 `source_log_id` 安全跳过并记警告日志，绝不中断整批事务。
     * `complete` / `drop` / `snooze` 同步清理 `is_focus = 0, zombie_reason = NULL`；`update` 清空旧 `zombie_reason = NULL`（`reopen = true` 时恢复 `status = 'active', snooze_until = NULL`）。
     * `add_memory` 后若 `active = 1` 超过 15 条，按滑动窗口自动将最旧条目置 `active = 0`。
-  * `daily_focus_ids: []` 表示清空全部焦点；非空时先重置 `tasks.is_focus = 0`，仅当其中至少一个 ID 仍处于 `active` 时，才按这些合法 ID 重新标记（最多 3 条），全部无效则保留原焦点。
+  * `daily_focus_ids: []` 表示清空全部焦点（若同批存在 `create.is_focus = true`，则仅保留这些新焦点）；非空时先校验合法活跃 ID 并与同批 `create.is_focus = true` 的新任务 ID 合并去重（最多 3 条）后刷新 `tasks.is_focus`；若 `daily_focus_ids` 省略但存在 `create.is_focus = true`，则与既有活跃焦点合并（新焦点优先，上限 3 条）。
   * 按 `source_log_id` 汇总每条日志触发的变更写入 `ai_summary`（`error_detail = NULL`）；**批次兜底**：即使 AI 遗漏某条输入日志未输出 `noop`，本批读取的所有 `pending` 日志一律更新为 `process_status = 'processed'` 并填默认摘要 `纯记录归档`。
   * 重试后仍失败时，将该批日志标为 `process_status = 'failed'` 并把具体人话错误写入 `error_detail`（如“密钥被拒绝（401）”或“连不上 host.docker.internal:11434”），供页面顶栏直接点击查看与一键重试。
 
@@ -357,14 +358,14 @@ export const ReviewerResponseSchema = z.object({
    * 当存在任意类型的未读非静默简报（`morning` / `evening` / `salvage` / `summary`，或用户刚手动生成）时，在捕获框下方柔和展示简报卡片（标注类型与生成时间，如 `晨间定调 · 2026-12-09 09:00`），右上角提供 `[收起已读]`。用户无需离开页面，直接在上方捕获框打字即可回应简报提问。
 
 3. **AI 今日焦点区（Daily Focus）**
-   * 顶部展示一行 `daily_brief` 全局摘要。
-   * 高亮卡片展示最多 3 个 `is_focus = 1` 的活跃任务（标题、截止日期徽章、可展开上下文），提供 `[完成]` `[推迟3天]` `[放弃]` `[误识别]`。
+   * 当存在活跃焦点任务时，展示 `今日焦点` 标题、一行 `daily_brief` 全局摘要与最多 3 个 `is_focus = 1` 的活跃任务（标题、截止日期徽章、可展开上下文），提供 `[完成]` `[推迟3天]` `[放弃]` `[误识别]`。
+   * 当焦点任务为空但存在 `daily_brief` 时，降级展示为紧凑的「今日暂无焦点」状态条，避免空标题误导。
 
 4. **僵尸打捞提醒区（条件展示）**
    * 仅当存在 `zombie_reason` 非空的活跃任务时渲染，展示 AI 给出的拆解或放弃建议，附带 `[完成]` `[推迟一周]` `[放弃]`。
 
-5. **其余活跃事项与底部归档折叠区**
-   * 紧凑单行列表展示其余活跃任务，标注提及次数（`>= 2` 时显示）与截止日期；点击展开只读查看 `context` 与关联原始日志。
+5. **待办清单 / 其余待办与底部归档折叠区**
+   * 有今日焦点时标题显示 `其余待办`，无今日焦点时显示 `待办清单`（副注说明暂未排入今日焦点），以紧凑单行列表展示其余活跃任务，标注提及次数（`>= 2` 时显示）与截止日期；点击展开只读查看 `context` 与关联原始日志。
    * 底部默认折叠“已延后（Snoozed）与近期归档”，每项右侧提供 `[恢复]`；每次点击任意轻按钮后底部浮出 5 秒 `已标记完成 —— [撤销]` 提示条。
 
 6. **原始记录流抽屉 & 设置抽屉**

@@ -163,6 +163,7 @@ describe('client autofill protection', () => {
         activeTasks: [],
         snoozedTasks: [],
         archivedTasks: [],
+        hasFocusTasks: false,
         hasAnyTasks: false,
         syncState: baseSync,
         onAction: async () => undefined,
@@ -180,6 +181,7 @@ describe('client autofill protection', () => {
         activeTasks: [],
         snoozedTasks: [],
         archivedTasks: [],
+        hasFocusTasks: false,
         hasAnyTasks: false,
         syncState: { ...baseSync, ai_configured: true, pending_count: 0 },
         onAction: async () => undefined,
@@ -301,6 +303,7 @@ describe('client autofill protection', () => {
         ],
         snoozedTasks: [],
         archivedTasks: [],
+        hasFocusTasks: false,
         hasAnyTasks: true,
         onAction: async () => undefined,
       }),
@@ -308,6 +311,35 @@ describe('client autofill protection', () => {
 
     expect(html).toContain('今天到期');
     expect(html).toContain('已逾期 2026-12-10');
+    expect(html).toContain('待办清单');
+    expect(html).toContain('准备做 · 暂未排入今日焦点');
+    expect(html).not.toContain('其余活跃事项');
+
+    const withFocusHtml = renderToStaticMarkup(
+      React.createElement(TaskList, {
+        today: '2026-12-13',
+        activeTasks: [baseTask],
+        snoozedTasks: [],
+        archivedTasks: [],
+        hasFocusTasks: true,
+        hasAnyTasks: true,
+        onAction: async () => undefined,
+      }),
+    );
+    expect(withFocusHtml).toContain('其余待办');
+    expect(withFocusHtml).toContain('未排入今日焦点');
+
+    const emptyFocusBriefHtml = renderToStaticMarkup(
+      React.createElement(FocusSection, {
+        today: '2026-12-13',
+        dailyBrief: '今天暂无急事，保持日常节奏即可。',
+        dailyBriefAt: '2026-12-13T09:00:00+08:00',
+        tasks: [],
+        onAction: async () => undefined,
+      }),
+    );
+    expect(emptyFocusBriefHtml).toContain('今日暂无焦点');
+    expect(emptyFocusBriefHtml).not.toContain('今日焦点');
   });
 
   it('enforces source-level regression guards across client components and CSS', () => {

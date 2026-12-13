@@ -316,6 +316,7 @@ function Workbench() {
               activeTasks={dashboard.active_tasks}
               snoozedTasks={dashboard.snoozed_tasks}
               archivedTasks={dashboard.archived_tasks}
+              hasFocusTasks={dashboard.focus_tasks.length > 0}
               hasAnyTasks={hasAnyTasks}
               syncState={syncState}
               onAction={handleTaskAction}

@@ -57,7 +57,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 1. \`GET /api/agent/jobs\`：检查是否有待处理作业（\`pending_logs_count\` 与 \`jobs\` 队列，无活可直接退出省额度）。
 2. \`POST /api/agent/jobs/:id/claim\`：可选抢占租约（防止多个 Agent 并发重复整理）。
 3. \`GET /api/agent/context\`：读取完整上下文（支持 \`from=YYYY-MM-DD\`、\`to=YYYY-MM-DD\`、\`include_archived=1\`、\`log_limit=1..200\`（默认 50））。
-4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
+4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`create\` 支持可选 \`is_focus: true\`；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
 5. \`POST /api/agent/review\`：向 Web 页面顶部简报卡写入回顾（\`review_type\`: \`morning | evening | salvage | summary\`）。
 6. \`POST /api/logs\` & \`GET /api/logs\`：写入新记录或分页检索不可变原始记录流（支持 \`from\`, \`to\`, \`status\`, \`q\`, \`limit\`, \`offset\`）。
 7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore\`）。
@@ -119,8 +119,11 @@ Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`
    - If \`pending_logs_count === 0\` and \`jobs.length === 0\`, stop immediately (zero LLM work needed).
 2. If jobs exist, claim the target job with \`minday_claim_job\` (or \`POST /api/agent/jobs/:id/claim\`).
 3. Call \`minday_get_context\` (or \`GET /api/agent/context\`) to inspect \`pending_logs\`, \`open_tasks\`, \`zombie_candidates\`, \`memories\`, and \`recent_reviews\`.
-4. Follow the anti-anxiety rules:
-   - Never fabricate todos out of casual vents or reflections — use \`noop\` or \`add_memory\`.
+4. Follow the 4-way classification & anti-anxiety rules:
+   - Use \`create\` (\`due_date: null\`, omit \`is_focus\` / set \`false\`) for planned non-urgent actions or learning/prep items (even with URLs); extract concrete uncompleted action bullets from mixed notes while skipping reflections or already-done items.
+   - Set \`is_focus: true\` on \`create\` (or include IDs in \`daily_focus_ids\`) ONLY for urgent / today-scoped tasks (max 3 total). Never put planned someday items into Today's Focus.
+   - Use \`add_memory\` strictly for personal context/constraints affecting scheduling (not tasks or course links); use \`noop\` for pure vents/reflections/already-done notes.
+   - Keep \`daily_brief\` as a concise summary of today's focus/rhythm (<=45 chars) — omit it when focus did not change and never write operation changelogs.
    - Deduplicate against \`open_tasks\` using \`update\` instead of \`create\`.
    - Resolve relative dates ("明天", "下周三") using each log's own \`local_date\` / \`tomorrow\`.
    - For reviews (\`morning\` / \`evening\` / \`salvage\` / \`summary\`), set \`silent: true\` and \`message: ""\` if nothing needs user attention.

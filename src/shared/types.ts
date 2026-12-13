@@ -8,6 +8,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     title: z.string().trim().min(1),
     context: z.string().default(''),
     due_date: DateStrSchema.nullable().optional(),
+    is_focus: z.boolean().optional(),
     source_log_id: z.number().int(),
   }),
   z.object({
@@ -69,6 +70,7 @@ export const AgentPatchOpSchema = z.discriminatedUnion('op', [
     title: z.string().trim().min(1),
     context: z.string().default(''),
     due_date: DateStrSchema.nullable().optional(),
+    is_focus: z.boolean().optional(),
     source_log_id: z.number().int().optional(),
   }),
   z.object({

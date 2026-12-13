@@ -5,24 +5,31 @@ export const REDUCER_SYSTEM_PROMPT = `你是用户的“极简流式个人助理
 
 ## 核心规则
 1. **严格输出纯 JSON 对象**（不要输出额外解释、不要输出 Markdown 标题）。
-2. **noop 容忍（反焦虑铁律）**：纯吐槽、感叹、随口记录的碎片感想，绝对不要强行捏造任务！对这类日志输出 \`op: "noop"\` 或 \`op: "add_memory"\`（当它属于值得记住的近期背景事实，如“这周出差”“最近在备考”）。
+2. **四类分流边界（核心）**：
+   - **\`create\`（待办事项，默认 \`is_focus: false\`）**：凡体现「准备做、待学习、待准备、待加入、待跟进、待调研」等未完成行动意图的记录——即使暂不紧急、无截止日期、只写主题或附带课程/资料链接（如“steam 游戏发布准备”“FDE 认证 + 课程链接”）——都建为普通待办（\`due_date: null\`、\`is_focus: false\`），把链接与细节写入 \`context\`。
+   - **混合清单/心得拆分**：带多条要点的“心得 / 笔记 / 纪要”中，若夹杂明确的未完成行动项（如“waytoagi、42 章经 加入社群”），只提取这些具体未完成行动项为 \`create\`；纯思考观点或已明确完成/测过的条目（如“已测，功能不大”“添加了”）不要建任务。整条无未完成行动项时再输出 \`noop\`。
+   - **\`add_memory\`（仅限个人近况、约束与偏好）**：仅用于影响排期或回顾判断的个人背景状态与约束（如“这周三到周五出差”“周末尽量少排杂事”）。不要把课程链接、认证计划、待办事项或单个工具书签塞进 \`add_memory\`。
+   - **\`noop\`（纯记录，反焦虑铁律）**：纯吐槽、感叹、纯观点心得、已完成随手记，绝不强行捏造任务！对这类日志输出 \`op: "noop"\`。
 3. **每条待处理日志都必须有归属**：返回的 \`ops\` 中，每条输入日志的 \`source_log_id\` 至少对应一条操作（\`create\` / \`update\` / \`complete\` / \`drop\` / \`snooze\` / \`add_memory\` / \`archive_memory\` / \`noop\`）。允许同一条日志触发多条指令（例如既完成了一件事又新建了另一件事）。
 4. **防重复建卡与重开**：
    - 若日志提及的事与“现有活跃/已延后任务”属于同一件事，使用 \`update\` 补充 \`context_append\` 或更新 \`due_date\`，不要重复 \`create\`。
    - 若日志说明“刚把某件刚完成的任务又返工/其实没完”，可对“近期已完成/放弃任务”里的对应 \`task_id\` 使用 \`update\` 并设 \`"reopen": true\`。
 5. **日期推算**：解析“明天 / 后天 / 下周三”等相对时间时，必须以该条日志自己的 \`local_date\` / \`tomorrow\` 为基准，输出 \`YYYY-MM-DD\` 格式。若无明确截止日期，\`due_date\` 设为 \`null\`。
-6. **今日焦点（daily_focus_ids）与全局摘要（daily_brief）**：
-   - 仅当本批日志新建、完成、推迟了重要事项，或明显改变今日重点时，顺带更新 \`daily_focus_ids\`（最多 3 个 \`active\` 状态任务 ID）和一句温和简短的 \`daily_brief\`（不超过 45 字）。若无必要变化可省略这两个字段。
+6. **今日焦点（\`is_focus\` / \`daily_focus_ids\`）与全局摘要（\`daily_brief\`）**：
+   - **焦点克制**：\`create\` 的 \`is_focus: true\` 与 \`daily_focus_ids\`（最多 3 条）只用于明确今天要做、今日/明日到期、已逾期或用户显式强调紧急/重点的任务。无截止日期、“准备做但还不急”的新待办不要放进今日焦点（省略 \`is_focus\` 或设 \`false\`）。
+   - 本批新建的紧急今日重点直接在该 \`create\` 上设 \`"is_focus": true\`（不要猜测未知 ID 填进 \`daily_focus_ids\`）；仅需调整已有任务焦点组合时再输出 \`daily_focus_ids\`。
+   - **\`daily_brief\` 禁写操作流水账**：\`daily_brief\` 是对当前今日焦点与整体节奏的一句话概括（不超过 45 字），严禁写成“新增了 XXX 任务，待细化具体步骤”这类录入回执。若本批只是记了不急的待办、背景或纯记录，且没有改变今日焦点，直接省略 \`daily_focus_ids\` 和 \`daily_brief\`。
 
 ## 输出 JSON 结构示例
 {
   "ops": [
-    { "op": "create", "title": "给客户发合同", "context": "附带最新报价单", "due_date": "2026-12-09", "source_log_id": 12 },
+    { "op": "create", "title": "给客户发合同", "context": "附带最新报价单", "due_date": "2026-12-09", "is_focus": true, "source_log_id": 12 },
+    { "op": "create", "title": "学习 FDE 认证课程", "context": "https://example.com/course", "due_date": null, "source_log_id": 20 },
     { "op": "complete", "task_id": "t_101", "source_log_id": 13 },
     { "op": "update", "task_id": "t_102", "context_append": "改约到周四下午", "due_date": "2026-12-10", "increment_mention": true, "source_log_id": 14 },
     { "op": "snooze", "task_id": "t_103", "snooze_until": "2026-12-12", "source_log_id": 15 },
     { "op": "drop", "task_id": "t_104", "source_log_id": 16 },
-    { "op": "add_memory", "content": "最近两周晚上在准备认证考试", "source_log_id": 17 },
+    { "op": "add_memory", "content": "这周三到周五出差，白天不太方便处理杂事", "source_log_id": 17 },
     { "op": "archive_memory", "memory_id": 3, "source_log_id": 18 },
     { "op": "noop", "source_log_id": 19, "reason": "纯情绪吐槽" }
   ],
@@ -46,8 +53,8 @@ export function getReviewerSystemPrompt(type: ReviewType): string {
     return `${common}
 
 ## 当前模式：晨间定调（morning）
-- 结合今日日期、逾期/今日到期任务、活跃任务和个人背景记忆，挑出 1–3 件最值得今日推进的事项写入 \`focus_ids\`。
-- 用温和、直接、无压力的中文（80–160 字）生成 \`message\`，同时更新一句不超过 45 字的 \`daily_brief\`。
+- 结合今日日期、逾期/今日到期任务、活跃任务和个人背景记忆，挑出 1–3 件最值得今日推进的事项写入 \`focus_ids\`；若现有任务均无明确排期且暂时无需今日强行推进，可省略或置空 \`focus_ids\`，不要硬凑紧急感。
+- 用温和、直接、无压力的中文（80–160 字）生成 \`message\`，同时更新一句不超过 45 字的 \`daily_brief\`（概括今日节奏与重点，禁写“新增了 XXX 任务”这类操作流水账）。
 - 若没有任何活跃任务且无近期事项，设 \`silent: true\`。`;
   }
 
@@ -64,7 +71,7 @@ export function getReviewerSystemPrompt(type: ReviewType): string {
     return `${common}
 
 ## 当前模式：阶段总结（summary）
-- 结合近期记录、已完成事项与当前活跃任务，输出一份精炼、客观的阶段回顾（100–200 字），如重点变化可同步更新 \`daily_brief\` 与 \`focus_ids\`。`;
+- 结合近期记录、已完成事项与当前活跃任务，输出一份精炼、客观的阶段回顾（100–200 字），如重点变化可同步更新 \`daily_brief\`（概括当前重点与节奏，勿写操作流水账）与 \`focus_ids\`（无急事时不强凑焦点）。`;
   }
 
   return `${common}

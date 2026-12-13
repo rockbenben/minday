@@ -903,6 +903,44 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     };
     expect(zombieCtxJson.zombie_candidates.map((t) => t.id)).toEqual(['t_902']);
 
+    // Verify MCP minday_apply_patch supports create.is_focus promotion without daily_focus_ids
+    const mcpPatchRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 77,
+        method: 'tools/call',
+        params: {
+          name: 'minday_apply_patch',
+          arguments: {
+            ops: [
+              { op: 'create', title: '今天急着修的线上问题', is_focus: true },
+              { op: 'create', title: '后续有空研究的资料', due_date: null },
+            ],
+          },
+        },
+      }),
+    });
+    expect(mcpPatchRes.status).toBe(200);
+    const mcpPatchJson = (await mcpPatchRes.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const patchOutcome = JSON.parse(mcpPatchJson.result.content[0]!.text) as {
+      ok: boolean;
+      created_tasks: Array<{ id: string; title: string }>;
+    };
+    expect(patchOutcome.ok).toBe(true);
+    expect(patchOutcome.created_tasks).toHaveLength(2);
+    const urgentTask = failHookCtx.db
+      .prepare('SELECT is_focus FROM tasks WHERE id = ?')
+      .get(patchOutcome.created_tasks[0]!.id) as { is_focus: number };
+    const laterTask = failHookCtx.db
+      .prepare('SELECT is_focus FROM tasks WHERE id = ?')
+      .get(patchOutcome.created_tasks[1]!.id) as { is_focus: number };
+    expect(urgentTask.is_focus).toBe(1);
+    expect(laterTask.is_focus).toBe(0);
+
     failHookCtx.db.close();
     ctx.db.close();
   });
