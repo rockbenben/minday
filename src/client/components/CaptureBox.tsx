@@ -15,6 +15,7 @@ import { BrandMark } from './BrandMark.js';
 
 interface CaptureBoxProps {
   syncState: SyncState;
+  syncing?: boolean;
   prefill?: { text: string; seq: number } | null;
   /** 成功保存返回 true；失败由上层提示，输入框保留原文供重试。 */
   onSubmitLog: (content: string) => Promise<boolean>;
@@ -26,6 +27,7 @@ interface CaptureBoxProps {
 
 export function CaptureBox({
   syncState,
+  syncing = false,
   prefill,
   onSubmitLog,
   onSyncNow,
@@ -40,6 +42,7 @@ export function CaptureBox({
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queuedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const effectiveProcessing = syncState.is_processing || Boolean(syncing);
 
   useEffect(() => {
     if (!prefill) return;
@@ -57,14 +60,14 @@ export function CaptureBox({
   }, [prefill?.seq]);
 
   useEffect(() => {
-    if (!syncState.is_processing) {
+    if (!effectiveProcessing) {
       setQueuedFeedback(false);
       if (queuedTimerRef.current) {
         clearTimeout(queuedTimerRef.current);
         queuedTimerRef.current = null;
       }
     }
-  }, [syncState.is_processing]);
+  }, [effectiveProcessing]);
 
   useEffect(() => {
     return () => {
@@ -76,7 +79,7 @@ export function CaptureBox({
   const handleSend = async () => {
     const content = text.trim();
     if (!content || submitting) return;
-    const wasProcessing = syncState.is_processing;
+    const wasProcessing = effectiveProcessing;
     setSubmitting(true);
     try {
       const saved = await onSubmitLog(content);
@@ -108,13 +111,32 @@ export function CaptureBox({
   };
 
   const renderStatusPill = () => {
-    if (syncState.is_processing) {
-      const countSuffix = syncState.pending_count > 0 ? `（${syncState.pending_count} 条）` : '';
+    if (syncState.ai_mode === 'external' && syncing && !syncState.is_processing) {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/45 bg-sky-500/15 px-2.5 py-1 text-xs text-sky-200">
+          <LoadingOutlined spin />
+          <span>派发中...</span>
+        </span>
+      );
+    }
+    if (effectiveProcessing) {
+      const activeCount =
+        syncState.pending_count > 0
+          ? syncState.pending_count
+          : syncing
+            ? syncState.failed_count
+            : 0;
+      const countSuffix = activeCount > 0 ? `（${activeCount} 条）` : '';
+      const label =
+        syncing && syncState.failed_count > 0 && syncState.pending_count === 0
+          ? '重试整理中...'
+          : '整理中...';
       return (
         <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300">
           <LoadingOutlined spin />
           <span>
-            整理中...{countSuffix}
+            {label}
+            {countSuffix}
             {queuedFeedback ? ' · 已记下，排入下一批' : ''}
           </span>
         </span>

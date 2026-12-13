@@ -310,10 +310,62 @@ export function createApp(deps: AppDependencies): Hono {
       return c.json({ error: problem }, 400);
     }
 
+    const beforeRow = deps.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM raw_logs WHERE process_status = 'processed'`)
+      .get() as { cnt: number } | undefined;
+    const processedBefore = Number(beforeRow?.cnt ?? 0);
+
+    events.emit('logs');
+    events.emit('dashboard');
+
     await deps.queue.triggerReduceNow();
     events.emit('logs');
     events.emit('dashboard');
-    return c.json({ ok: true });
+
+    const statusCounts = deps.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN process_status = 'processed' THEN 1 ELSE 0 END) AS processed_count,
+           SUM(CASE WHEN process_status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
+           SUM(CASE WHEN process_status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+           (SELECT error_detail
+            FROM raw_logs
+            WHERE process_status = 'failed'
+            ORDER BY id DESC
+            LIMIT 1) AS last_error
+         FROM raw_logs`,
+      )
+      .get() as
+      | {
+          processed_count: number | null;
+          pending_count: number | null;
+          failed_count: number | null;
+          last_error: string | null;
+        }
+      | undefined;
+
+    const failedCount = Number(statusCounts?.failed_count ?? 0);
+    if (failedCount > 0) {
+      return c.json(
+        {
+          ok: false,
+          failed_count: failedCount,
+          error: statusCounts?.last_error || 'AI 整理失败',
+        },
+        502,
+      );
+    }
+
+    const processedCount = Math.max(
+      0,
+      Number(statusCounts?.processed_count ?? 0) - processedBefore,
+    );
+    const remainingPending = Number(statusCounts?.pending_count ?? 0);
+    return c.json({
+      ok: true,
+      processed_count: processedCount,
+      remaining_pending_count: remainingPending,
+    });
   });
 
   app.use('/api/reviews/*', async (c, next) => {

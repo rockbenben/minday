@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/server/app.js';
 import { AiJobQueue } from '../src/server/ai/queue.js';
+import { runReducerBatch } from '../src/server/ai/reducer.js';
 import { persistReviewResult } from '../src/server/ai/reviewer.js';
 import { saveAiConfig } from '../src/server/ai/settings.js';
 import { assertProductionPassword } from '../src/server/auth.js';
@@ -1227,6 +1228,96 @@ describe('REST API integration', () => {
     const extBdJson = (await extBdRes.json()) as { ok: boolean; mode: string; dispatched: boolean };
     expect(extBdJson).toMatchObject({ ok: true, mode: 'external', dispatched: true });
 
+    db.close();
+  });
+
+  it('surfaces upstream 502 error from POST /api/sync and returns processed_count on retry', async () => {
+    const { db, queue, app } = createTestContext();
+    let shouldFail = true;
+
+    queue.setReduceHandler(async () => {
+      await runReducerBatch(db, {
+        tz: 'Asia/Shanghai',
+        llmCaller: async () => {
+          if (shouldFail) {
+            throw new Error(
+              '服务商暂时故障（HTTP 502）：{"type":"about:blank","title":"Bad Gateway","status":502,"detail":"Upstream request failed."}',
+            );
+          }
+          const rows = db
+            .prepare(`SELECT id, content FROM raw_logs WHERE process_status = 'pending' ORDER BY id ASC`)
+            .all() as Array<{ id: number; content: string }>;
+          return JSON.stringify({
+            ops: rows.map((r) => ({
+              op: 'create',
+              title: r.content,
+              source_log_id: r.id,
+            })),
+          });
+        },
+      });
+    });
+
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    const insertLog = db.prepare(
+      `INSERT INTO raw_logs (content, source, process_status, created_at)
+       VALUES (?, 'web', 'pending', '2026-12-14T05:40:00+08:00')`,
+    );
+    insertLog.run('检查上游网关状态');
+    insertLog.run('补充重试反馈测试');
+
+    // 1. First sync fails with HTTP 502 -> /api/sync returns 502 with error message
+    const failRes = await app.request('http://127.0.0.1:3000/api/sync', {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(failRes.status).toBe(502);
+    const failJson = (await failRes.json()) as {
+      ok: boolean;
+      failed_count: number;
+      error: string;
+    };
+    expect(failJson.ok).toBe(false);
+    expect(failJson.failed_count).toBe(2);
+    expect(failJson.error).toContain('HTTP 502');
+
+    const failedRows = db
+      .prepare(`SELECT process_status FROM raw_logs ORDER BY id ASC`)
+      .all() as Array<{ process_status: string }>;
+    expect(failedRows.map((r) => r.process_status)).toEqual(['failed', 'failed']);
+
+    // 2. Retry succeeds -> /api/sync returns 200 with processed_count: 2
+    shouldFail = false;
+    const retryRes = await app.request('http://127.0.0.1:3000/api/sync', {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(retryRes.status).toBe(200);
+    const retryJson = (await retryRes.json()) as {
+      ok: boolean;
+      processed_count: number;
+      remaining_pending_count: number;
+    };
+    expect(retryJson).toEqual({
+      ok: true,
+      processed_count: 2,
+      remaining_pending_count: 0,
+    });
+
+    const processedRows = db
+      .prepare(`SELECT process_status FROM raw_logs ORDER BY id ASC`)
+      .all() as Array<{ process_status: string }>;
+    expect(processedRows.map((r) => r.process_status)).toEqual(['processed', 'processed']);
+    const taskCount = db.prepare(`SELECT COUNT(*) AS cnt FROM tasks`).get() as { cnt: number };
+    expect(taskCount.cnt).toBe(2);
+
+    await queue.drain();
     db.close();
   });
 });

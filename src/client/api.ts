@@ -123,6 +123,10 @@ export const api = {
       dispatched?: boolean;
       job?: AgentJobItem;
       webhookError?: string;
+      processed_count?: number;
+      remaining_pending_count?: number;
+      failed_count?: number;
+      error?: string;
     }>('/api/sync', {
       method: 'POST',
     }),

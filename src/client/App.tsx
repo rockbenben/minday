@@ -34,6 +34,8 @@ function Workbench() {
     null,
   );
   const [breakingDownId, setBreakingDownId] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const syncingRef = useRef(false);
   const [undoItem, setUndoItem] = useState<{
     taskId: string;
     title: string;
@@ -170,6 +172,9 @@ function Workbench() {
   };
 
   const handleSyncNow = async () => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
+    setSyncing(true);
     try {
       const res = await api.syncNow();
       if (res.dispatched) {
@@ -178,11 +183,21 @@ function Workbench() {
         } else {
           msgApi.success('已派发整理任务给外部 Agent');
         }
+      } else if ((res.processed_count ?? 0) > 0) {
+        const remain = res.remaining_pending_count ?? 0;
+        msgApi.success(
+          remain > 0
+            ? `已整理 ${res.processed_count} 条，其余 ${remain} 条继续整理中`
+            : `已整理 ${res.processed_count} 条记录`,
+        );
       }
       await fetchDashboard();
     } catch (err) {
-      msgApi.error((err as Error).message);
+      msgApi.error((err as Error).message || '整理失败，请稍后重试');
       await fetchDashboard();
+    } finally {
+      syncingRef.current = false;
+      setSyncing(false);
     }
   };
 
@@ -329,6 +344,7 @@ function Workbench() {
       <main className="mx-auto max-w-3xl px-4 py-6 sm:py-8 space-y-6 pb-20">
         <CaptureBox
           syncState={syncState}
+          syncing={syncing}
           prefill={capturePrefill}
           onSubmitLog={handleSubmitLog}
           onSyncNow={handleSyncNow}

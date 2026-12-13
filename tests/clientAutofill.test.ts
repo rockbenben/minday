@@ -466,6 +466,43 @@ describe('client autofill protection', () => {
     );
     expect(processingZeroPendingHtml).toContain('整理中...');
     expect(processingZeroPendingHtml).not.toContain('（0 条）');
+
+    const retryingFailedHtml = renderToStaticMarkup(
+      React.createElement(CaptureBox, {
+        syncState: {
+          ...processingSync,
+          pending_count: 0,
+          failed_count: 2,
+          is_processing: false,
+        },
+        syncing: true,
+        onSubmitLog: async () => true,
+        onSyncNow: async () => undefined,
+        onOpenReviews: () => undefined,
+        onOpenLogs: () => undefined,
+        onOpenSettings: () => undefined,
+      }),
+    );
+    expect(retryingFailedHtml).toContain('重试整理中...（2 条）');
+    expect(retryingFailedHtml).not.toContain('点击重试');
+
+    const externalDispatchingHtml = renderToStaticMarkup(
+      React.createElement(CaptureBox, {
+        syncState: {
+          ...processingSync,
+          ai_mode: 'external',
+          pending_count: 1,
+          is_processing: false,
+        },
+        syncing: true,
+        onSubmitLog: async () => true,
+        onSyncNow: async () => undefined,
+        onOpenReviews: () => undefined,
+        onOpenLogs: () => undefined,
+        onOpenSettings: () => undefined,
+      }),
+    );
+    expect(externalDispatchingHtml).toContain('派发中...');
   });
 
   it('enforces source-level regression guards across client components and CSS', () => {
