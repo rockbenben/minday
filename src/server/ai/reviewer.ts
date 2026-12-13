@@ -13,6 +13,7 @@ import {
   wakeExpiredSnoozedTasks,
 } from '../db.js';
 import { dispatchOptionalPush } from '../push.js';
+import { normalizeCategory, parseTaskSteps } from '../taskUtils.js';
 import { addDaysToDateStr, getTimeContext, type TimeContext } from '../time.js';
 import { getReviewerSystemPrompt } from './prompts.js';
 import {
@@ -60,9 +61,9 @@ export async function runReview(
   const timeCtx = getTimeContext(opts.tz);
   wakeExpiredSnoozedTasks(db, timeCtx.date, timeCtx.iso);
 
-  const activeTasks = db
+  const activeTaskRows = db
     .prepare(
-      `SELECT id, title, context, due_date, mention_count, is_focus, created_at, updated_at
+      `SELECT id, title, context, category, analysis, steps_json, due_date, mention_count, is_focus, created_at, updated_at
        FROM tasks
        WHERE status = 'active'
        ORDER BY is_focus DESC, due_date ASC, updated_at DESC`,
@@ -71,12 +72,39 @@ export async function runReview(
     id: string;
     title: string;
     context: string;
+    category: string;
+    analysis: string;
+    steps_json: string;
     due_date: string | null;
     mention_count: number;
     is_focus: number;
     created_at: string;
     updated_at: string;
   }>;
+
+  const activeTasks = activeTaskRows.map((t) => {
+    const steps = parseTaskSteps(t.steps_json);
+    const doneCount = steps.filter((s) => s.done).length;
+    const nextStep = steps.find((s) => !s.done)?.title ?? null;
+    return {
+      id: t.id,
+      title: t.title,
+      category: normalizeCategory(t.category),
+      context: t.context,
+      ...(t.analysis.trim() ? { analysis: t.analysis.trim() } : {}),
+      ...(steps.length > 0
+        ? {
+            steps_progress: `${doneCount}/${steps.length}`,
+            next_step: nextStep,
+          }
+        : {}),
+      due_date: t.due_date,
+      mention_count: t.mention_count,
+      is_focus: t.is_focus,
+      created_at: t.created_at,
+      updated_at: t.updated_at,
+    };
+  });
 
   const memories = db
     .prepare(

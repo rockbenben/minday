@@ -14,6 +14,7 @@ import {
   setSetting,
   wakeExpiredSnoozedTasks,
 } from '../db.js';
+import { normalizeCategory, normalizeStepInputs, parseTaskSteps } from '../taskUtils.js';
 import { buildLogTimeAnchors, getTimeContext } from '../time.js';
 import { REDUCER_SYSTEM_PROMPT } from './prompts.js';
 import {
@@ -35,6 +36,9 @@ interface TaskContextRow {
   id: string;
   title: string;
   context: string;
+  category: string;
+  analysis: string;
+  steps_json: string;
   status: string;
   due_date: string | null;
   snooze_until: string | null;
@@ -105,7 +109,7 @@ export async function runReducerBatch(
 
   const openTasks = db
     .prepare(
-      `SELECT id, title, context, status, due_date, snooze_until, mention_count, is_focus, parent_task_id
+      `SELECT id, title, context, category, analysis, steps_json, status, due_date, snooze_until, mention_count, is_focus, parent_task_id
        FROM tasks
        WHERE status IN ('active', 'snoozed')
        ORDER BY is_focus DESC, updated_at DESC`,
@@ -115,10 +119,21 @@ export async function runReducerBatch(
   const openTaskPayload = openTasks.map((t) => {
     const trimmed = t.context.trim();
     const preview = trimmed.length > 240 ? `${trimmed.slice(0, 240)}…` : trimmed;
+    const steps = parseTaskSteps(t.steps_json);
+    const doneSteps = steps.filter((s) => s.done).length;
+    const nextStep = steps.find((s) => !s.done)?.title;
     return {
       id: t.id,
       title: t.title,
+      category: normalizeCategory(t.category),
       ...(preview ? { context: preview } : {}),
+      ...(t.analysis.trim() ? { analysis: t.analysis.trim() } : {}),
+      ...(steps.length > 0
+        ? {
+            steps_progress: `${doneSteps}/${steps.length}`,
+            ...(nextStep ? { next_step: nextStep } : {}),
+          }
+        : {}),
       status: t.status,
       due_date: t.due_date,
       snooze_until: t.snooze_until,
@@ -361,23 +376,34 @@ export function applyReducerResult(
           }
         }
         const id = allocateTaskId(db);
+        const category = normalizeCategory(op.category);
+        const analysis = op.analysis?.trim() ?? '';
+        const steps = normalizeStepInputs(op.steps ?? []);
         db.prepare(
           `INSERT INTO tasks (
-            id, title, context, status, due_date, snooze_until,
+            id, title, context, category, analysis, steps_json,
+            status, due_date, snooze_until,
             mention_count, is_focus, zombie_reason, parent_task_id, source_log_id,
             created_at, updated_at
-          ) VALUES (?, ?, ?, 'active', ?, NULL, 1, 0, NULL, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, 1, 0, NULL, ?, ?, ?, ?)`,
         ).run(
           id,
           op.title,
           op.context ?? '',
+          category,
+          analysis,
+          JSON.stringify(steps),
           op.due_date ?? null,
           validParentId,
           sourceLogId,
           nowIso,
           nowIso,
         );
-        addSummary(sourceLogId, validParentId ? `衍生：${op.title}` : `新建：${op.title}`);
+        const stepSuffix = steps.length > 0 ? `（含 ${steps.length} 步拆解）` : '';
+        addSummary(
+          sourceLogId,
+          `${validParentId ? '衍生' : '新建'}：${op.title}${stepSuffix}`,
+        );
         createdTasks.push({ op_index: opIndex, id, title: op.title });
         if (op.is_focus === true) {
           createdFocusIds.push(id);
@@ -439,13 +465,16 @@ export function applyReducerResult(
       // 操作现有任务：update / complete / drop / snooze
       const existing = db
         .prepare(
-          'SELECT id, title, context, status, due_date, snooze_until, mention_count, zombie_reason, parent_task_id FROM tasks WHERE id = ?',
+          'SELECT id, title, context, category, analysis, steps_json, status, due_date, snooze_until, mention_count, zombie_reason, parent_task_id FROM tasks WHERE id = ?',
         )
         .get(op.task_id) as
         | {
             id: string;
             title: string;
             context: string;
+            category: string;
+            analysis: string;
+            steps_json: string;
             status: string;
             due_date: string | null;
             snooze_until: string | null;
@@ -472,6 +501,18 @@ export function applyReducerResult(
             ? `${existing.context}\n${append}`
             : append
           : existing.context;
+        const nextCategory =
+          op.category !== undefined
+            ? normalizeCategory(op.category)
+            : normalizeCategory(existing.category);
+        const nextAnalysis =
+          op.analysis !== undefined ? op.analysis.trim() : existing.analysis;
+        const nextStepsJson =
+          op.steps !== undefined
+            ? JSON.stringify(
+                normalizeStepInputs(op.steps, parseTaskSteps(existing.steps_json)),
+              )
+            : existing.steps_json;
         const nextDue = op.due_date !== undefined ? op.due_date : existing.due_date;
         const nextStatus = op.reopen ? 'active' : existing.status;
         const nextSnooze = op.reopen ? null : existing.snooze_until;
@@ -501,6 +542,9 @@ export function applyReducerResult(
           `UPDATE tasks
            SET title = ?,
                context = ?,
+               category = ?,
+               analysis = ?,
+               steps_json = ?,
                status = ?,
                due_date = ?,
                snooze_until = ?,
@@ -512,6 +556,9 @@ export function applyReducerResult(
         ).run(
           nextTitle,
           nextContext,
+          nextCategory,
+          nextAnalysis,
+          nextStepsJson,
           nextStatus,
           nextDue ?? null,
           nextSnooze,

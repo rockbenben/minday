@@ -967,6 +967,64 @@ describe('External agent hosting parity, MCP, and webhook', () => {
       .get(patchOutcome.created_tasks[1]!.id) as { is_focus: number };
     expect(pinnedRow.is_focus).toBe(1);
 
+    // Verify MCP minday_apply_patch with category/analysis/steps and minday_task_step toggle/promote
+    const mcpStructuredRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 79,
+        method: 'tools/call',
+        params: {
+          name: 'minday_apply_patch',
+          arguments: {
+            ops: [
+              {
+                op: 'create',
+                title: 'Steam 游戏发布准备',
+                category: 'action',
+                analysis: '先准备商店页素材与胶囊图。',
+                steps: ['注册 Steamworks 与创建 AppID', '制作商店页胶囊图与截图'],
+              },
+            ],
+          },
+        },
+      }),
+    });
+    expect(mcpStructuredRes.status).toBe(200);
+    const structuredOutcome = JSON.parse(
+      ((await mcpStructuredRes.json()) as { result: { content: Array<{ text: string }> } }).result
+        .content[0]!.text,
+    ) as { created_tasks: Array<{ id: string }> };
+    const steamTaskId = structuredOutcome.created_tasks[0]!.id;
+
+    const mcpStepToggleRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 80,
+        method: 'tools/call',
+        params: {
+          name: 'minday_task_step',
+          arguments: {
+            task_id: steamTaskId,
+            step_id: 's_1',
+            action: 'toggle',
+          },
+        },
+      }),
+    });
+    expect(mcpStepToggleRes.status).toBe(200);
+    const stepToggleOutcome = JSON.parse(
+      ((await mcpStepToggleRes.json()) as { result: { content: Array<{ text: string }> } }).result
+        .content[0]!.text,
+    ) as { ok: boolean; task: { category: string; analysis: string; steps: Array<{ id: string; done: boolean }> } };
+    expect(stepToggleOutcome.ok).toBe(true);
+    expect(stepToggleOutcome.task.category).toBe('action');
+    expect(stepToggleOutcome.task.analysis).toBe('先准备商店页素材与胶囊图。');
+    expect(stepToggleOutcome.task.steps[0]?.done).toBe(true);
+
     failHookCtx.db.close();
     ctx.db.close();
   });

@@ -12,6 +12,7 @@ import type {
   SettingsUpdatePayload,
   TaskAction,
   TaskItem,
+  TaskStepActionPayload,
 } from '../shared/types.js';
 
 export class ApiError extends Error {
@@ -92,6 +93,27 @@ export const api = {
     request<{ task: TaskItem; log_id: number }>(`/api/tasks/${encodeURIComponent(taskId)}/action`, {
       method: 'POST',
       body: JSON.stringify({ action }),
+    }),
+
+  taskStepAction: (taskId: string, payload: TaskStepActionPayload) =>
+    request<{ task: TaskItem; promoted_task?: TaskItem; log_id: number }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/steps`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  breakdownTask: (taskId: string) =>
+    request<{
+      ok: boolean;
+      mode?: string;
+      dispatched?: boolean;
+      task?: TaskItem;
+      job?: AgentJobItem;
+      webhookError?: string;
+    }>(`/api/tasks/${encodeURIComponent(taskId)}/breakdown`, {
+      method: 'POST',
     }),
 
   syncNow: () =>

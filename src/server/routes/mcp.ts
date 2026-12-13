@@ -6,6 +6,7 @@ import {
   AgentSafeSettingsUpdateSchema,
   DateStrSchema,
   TaskActionSchema,
+  TaskStepActionSchema,
 } from '../../shared/types.js';
 import {
   claimAgentJob,
@@ -19,6 +20,7 @@ import {
   buildAgentGuideMarkdown,
   createLogEntry,
   executeTaskAction,
+  executeTaskStepAction,
   getAgentContextData,
   getSafeAgentSettings,
   publishAgentReview,
@@ -153,6 +155,32 @@ const MCP_TOOLS: McpToolDef[] = [
               title: { type: 'string' },
               context: { type: 'string' },
               context_append: { type: 'string' },
+              category: {
+                type: 'string',
+                enum: ['action', 'reference', 'idea'],
+                description: 'Auto-classified item category: action (project/todo), reference (study/course/link), or idea (takeaways/reflection).',
+              },
+              analysis: {
+                type: 'string',
+                description: 'Concise 1-2 sentence task-oriented cut-in analysis (<=90 chars). Omit for trivial 1-step errands.',
+              },
+              steps: {
+                type: 'array',
+                description: '3-5 concrete actionable checklist steps (strings or { title, done }). Omit for trivial 1-step errands.',
+                items: {
+                  anyOf: [
+                    { type: 'string' },
+                    {
+                      type: 'object',
+                      properties: {
+                        title: { type: 'string' },
+                        done: { type: 'boolean' },
+                      },
+                      required: ['title'],
+                    },
+                  ],
+                },
+              },
               due_date: { type: ['string', 'null'] },
               is_focus: {
                 type: 'boolean',
@@ -228,6 +256,20 @@ const MCP_TOOLS: McpToolDef[] = [
         action: { type: 'string', enum: ['complete', 'snooze_3d', 'snooze_7d', 'drop', 'ignore', 'restore', 'focus', 'unfocus'] },
       },
       required: ['task_id', 'action'],
+    },
+  },
+  {
+    name: 'minday_task_step',
+    description: 'Toggle a task breakdown step checkbox or promote a step into Today\'s Focus as a child task.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: 'Parent task ID e.g. t_101' },
+        step_id: { type: 'string', description: 'Step ID e.g. s_1' },
+        action: { type: 'string', enum: ['toggle', 'promote'] },
+        done: { type: 'boolean', description: 'Optional explicit done state for toggle action' },
+      },
+      required: ['task_id', 'step_id', 'action'],
     },
   },
   {
@@ -513,6 +555,25 @@ export function createMcpRoutes(
         });
         if (!res) return toolErr(`任务 ${taskId} 不存在`);
         return toolOk({ ok: true, ...res });
+      }
+
+      case 'minday_task_step': {
+        const taskId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
+        if (!taskId) return toolErr('task_id 不能为空');
+        const stepParsed = TaskStepActionSchema.safeParse({
+          action: args.action,
+          step_id: args.step_id,
+          ...(typeof args.done === 'boolean' ? { done: args.done } : {}),
+        });
+        if (!stepParsed.success) {
+          return toolErr('无效的步骤操作参数');
+        }
+        const res = executeTaskStepAction(db, taskId, stepParsed.data, {
+          tz: opts.tz,
+          events: opts.events,
+        });
+        if (!res.ok) return toolErr(res.error);
+        return toolOk(res);
       }
 
       case 'minday_mark_review_read': {

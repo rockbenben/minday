@@ -11,8 +11,10 @@ import { LoginView } from '../src/client/components/LoginView.js';
 import { ScheduleSettingsSection } from '../src/client/components/ScheduleSettingsSection.js';
 import { SecretInput } from '../src/client/components/SecretInput.js';
 import { TaskList } from '../src/client/components/TaskList.js';
+import { TaskDetailPanel } from '../src/client/components/TaskDetailPanel.js';
 import { ZombieSection } from '../src/client/components/ZombieSection.js';
 import { renderTextWithLinks } from '../src/client/utils/renderTextWithLinks.js';
+import { formatTaskMarkdown } from '../src/client/utils/taskMarkdown.js';
 import type { AiConfigStore, SyncState, TaskItem } from '../src/shared/types.js';
 
 const CLIENT_DIR = path.resolve(process.cwd(), 'src/client');
@@ -195,6 +197,9 @@ describe('client autofill protection', () => {
       id: 't_101',
       title: '给客户发合同',
       context: '',
+      category: 'action',
+      analysis: '',
+      steps: [],
       status: 'active',
       due_date: '2026-12-14',
       snooze_until: null,
@@ -285,6 +290,12 @@ describe('client autofill protection', () => {
       id: 't_due_1',
       title: '今天要提交周报',
       context: '',
+      category: 'action',
+      analysis: '先整理本周重点交付数据',
+      steps: [
+        { id: 's_1', title: '汇总三项核心指标', done: true },
+        { id: 's_2', title: '发给团队负责人确认', done: false },
+      ],
       status: 'active',
       due_date: '2026-12-13',
       snooze_until: null,
@@ -325,6 +336,9 @@ describe('client autofill protection', () => {
       id: 't_child_1',
       title: '加入 waytoagi 社群',
       context: '详见 https://waytoagi.com',
+      category: 'idea',
+      analysis: '',
+      steps: [],
       due_date: null,
       parent_task_id: 't_due_1',
       parent_task_title: '今天要提交周报',
@@ -349,6 +363,35 @@ describe('client autofill protection', () => {
     expect(withFocusHtml).toContain('衍生/补充');
     expect(withFocusHtml).toContain('衍生自 今天要提交周报');
     expect(withFocusHtml).toContain('已衍生 1');
+    expect(withFocusHtml).toContain('步骤 1/2');
+    expect(withFocusHtml).toContain('下一步：发给团队负责人确认');
+    expect(withFocusHtml).toContain('想法/心得');
+    expect(withFocusHtml).toContain('行动与项目 · 1');
+    expect(withFocusHtml).toContain('想法与心得 · 1');
+
+    const detailHtml = renderToStaticMarkup(
+      React.createElement(TaskDetailPanel, {
+        task: baseTask,
+        derivedChildren: [childTask],
+        isFocus: false,
+        onAction: async () => undefined,
+        onFollowUp: () => undefined,
+        onToggleStep: async () => undefined,
+        onPromoteStep: async () => undefined,
+        onBreakdown: async () => undefined,
+      }),
+    );
+    expect(detailHtml).toContain('AI 切入分析');
+    expect(detailHtml).toContain('拎出今天做');
+    expect(detailHtml).toContain('复制方案');
+    expect(detailHtml).toContain('AI 重新拆解');
+
+    const md = formatTaskMarkdown(baseTask, [childTask]);
+    expect(md).toContain('# 今天要提交周报');
+    expect(md).toContain('## AI 切入分析');
+    expect(md).toContain('- [x] 汇总三项核心指标');
+    expect(md).toContain('- [ ] 发给团队负责人确认');
+    expect(md).toContain('## 已衍生事项');
 
     const focusWithParentHtml = renderToStaticMarkup(
       React.createElement(FocusSection, {
@@ -412,6 +455,7 @@ describe('client autofill protection', () => {
       path.join(CLIENT_DIR, 'components/ScheduleSettingsSection.tsx'),
       path.join(CLIENT_DIR, 'components/AiSettingsSection.tsx'),
       path.join(CLIENT_DIR, 'components/LogDrawer.tsx'),
+      path.join(CLIENT_DIR, 'components/TaskList.tsx'),
     ];
     for (const file of guardedFiles) {
       const source = fs.readFileSync(file, 'utf8');

@@ -315,6 +315,68 @@ describe('Patch Ops reducer', () => {
       .get('t_102') as { parent_task_id: string | null };
     expect(selfGuardTask.parent_task_id).toBeNull();
 
+    // Create with category, analysis, and mixed string/object steps, then update preserving completed steps
+    const id8 = Number(insertLog.run('FDE 认证 https://example.com/fde').lastInsertRowid);
+    const res5 = await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [
+            {
+              op: 'create',
+              title: 'FDE 认证学习',
+              context: 'https://example.com/fde',
+              category: 'reference',
+              analysis: '先看考纲与实操比例，分三步推进。',
+              steps: [
+                { title: '确认考纲与课时', done: true },
+                '完成第一章实操实验',
+                '完成第一章实操实验', // duplicate step title deduped automatically
+              ],
+              source_log_id: id8,
+            },
+          ],
+        }),
+    });
+    expect(res5.processed).toBe(1);
+
+    const createdRef = db
+      .prepare('SELECT category, analysis, steps_json FROM tasks WHERE id = ?')
+      .get('t_109') as { category: string; analysis: string; steps_json: string };
+    expect(createdRef.category).toBe('reference');
+    expect(createdRef.analysis).toBe('先看考纲与实操比例，分三步推进。');
+    expect(JSON.parse(createdRef.steps_json)).toEqual([
+      { id: 's_1', title: '确认考纲与课时', done: true },
+      { id: 's_2', title: '完成第一章实操实验', done: false },
+    ]);
+
+    const id9 = Number(insertLog.run('细化 FDE 认证后续步骤').lastInsertRowid);
+    await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [
+            {
+              op: 'update',
+              task_id: 't_109',
+              analysis: '考纲已读完，重点放在实操和模拟考。',
+              steps: ['确认考纲与课时', '完成第一章实操实验', '预约认证考试'],
+              source_log_id: id9,
+            },
+          ],
+        }),
+    });
+    const updatedRef = db
+      .prepare('SELECT analysis, steps_json FROM tasks WHERE id = ?')
+      .get('t_109') as { analysis: string; steps_json: string };
+    expect(updatedRef.analysis).toBe('考纲已读完，重点放在实操和模拟考。');
+    // Previously done step '确认考纲与课时' stays done: true!
+    expect(JSON.parse(updatedRef.steps_json)).toEqual([
+      { id: 's_1', title: '确认考纲与课时', done: true },
+      { id: 's_2', title: '完成第一章实操实验', done: false },
+      { id: 's_3', title: '预约认证考试', done: false },
+    ]);
+
     db.close();
   });
 });

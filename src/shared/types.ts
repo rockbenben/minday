@@ -2,11 +2,33 @@ import { z } from 'zod';
 
 export const DateStrSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期必须是 YYYY-MM-DD');
 
+export const TaskCategorySchema = z.enum(['action', 'reference', 'idea']);
+export type TaskCategory = z.infer<typeof TaskCategorySchema>;
+
+export interface TaskStep {
+  id: string;
+  title: string;
+  done: boolean;
+  promoted_task_id?: string | null;
+}
+
+export const StepInputSchema = z.union([
+  z.string().trim().min(1),
+  z.object({
+    title: z.string().trim().min(1),
+    done: z.boolean().optional(),
+  }),
+]);
+export type StepInput = z.infer<typeof StepInputSchema>;
+
 export const PatchOpSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('create'),
     title: z.string().trim().min(1),
     context: z.string().default(''),
+    category: TaskCategorySchema.optional(),
+    analysis: z.string().optional(),
+    steps: z.array(StepInputSchema).max(8).optional(),
     due_date: DateStrSchema.nullable().optional(),
     is_focus: z.boolean().optional(),
     parent_task_id: z.string().trim().min(1).nullable().optional(),
@@ -17,6 +39,9 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     task_id: z.string().trim().min(1),
     title: z.string().trim().min(1).optional(),
     context_append: z.string().optional(),
+    category: TaskCategorySchema.optional(),
+    analysis: z.string().optional(),
+    steps: z.array(StepInputSchema).max(8).optional(),
     due_date: DateStrSchema.nullable().optional(),
     reopen: z.boolean().optional(),
     increment_mention: z.boolean().default(true),
@@ -71,6 +96,9 @@ export const AgentPatchOpSchema = z.discriminatedUnion('op', [
     op: z.literal('create'),
     title: z.string().trim().min(1),
     context: z.string().default(''),
+    category: TaskCategorySchema.optional(),
+    analysis: z.string().optional(),
+    steps: z.array(StepInputSchema).max(8).optional(),
     due_date: DateStrSchema.nullable().optional(),
     is_focus: z.boolean().optional(),
     parent_task_id: z.string().trim().min(1).nullable().optional(),
@@ -81,6 +109,9 @@ export const AgentPatchOpSchema = z.discriminatedUnion('op', [
     task_id: z.string().trim().min(1),
     title: z.string().trim().min(1).optional(),
     context_append: z.string().optional(),
+    category: TaskCategorySchema.optional(),
+    analysis: z.string().optional(),
+    steps: z.array(StepInputSchema).max(8).optional(),
     due_date: DateStrSchema.nullable().optional(),
     reopen: z.boolean().optional(),
     increment_mention: z.boolean().default(true),
@@ -204,6 +235,26 @@ export const TaskActionSchema = z.enum([
 
 export type TaskAction = z.infer<typeof TaskActionSchema>;
 
+export const TaskStepActionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('toggle'),
+    step_id: z.string().trim().min(1),
+    done: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal('promote'),
+    step_id: z.string().trim().min(1),
+  }),
+]);
+export type TaskStepActionPayload = z.infer<typeof TaskStepActionSchema>;
+
+export const TaskBreakdownResponseSchema = z.object({
+  category: TaskCategorySchema.optional(),
+  analysis: z.string().trim().min(1),
+  steps: z.array(StepInputSchema).min(2).max(7),
+});
+export type TaskBreakdownResponse = z.infer<typeof TaskBreakdownResponseSchema>;
+
 export type AiThinkingLevel = 'auto' | 'off' | 'low' | 'medium' | 'high';
 export type AiProtocol = 'openai' | 'anthropic';
 
@@ -253,6 +304,9 @@ export interface TaskItem {
   id: string;
   title: string;
   context: string;
+  category: TaskCategory;
+  analysis: string;
+  steps: TaskStep[];
   status: TaskStatus;
   due_date: string | null;
   snooze_until: string | null;

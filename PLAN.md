@@ -9,7 +9,7 @@
 ### 四大核心原则
 
 1. **记录零摩擦（Stream-First）**：打开网页即可在顶部输入框“倾倒自然语言”，允许记录待办、灵感、心得、链接、背景近况等任意内容，即记即走或留在页面实时查看整理结果。
-2. **默认进待办清单 + 可持续衍生（Seed-First）**：用户输入的新主题、心得、资料链接或计划**默认归入待办清单**并保留完整上下文，作为后续可继续补充（`update`）或拆出独立子项（`parent_task_id` 衍生关联）的孵化种子；个人近况约束伴随提取到 `memory_notes`（不吞条目），`noop` 仅用于毫无主题的纯情绪感叹或用户显式声明“仅记录”。
+2. **全量收纳 + 任务化预消化（Task-First Breakdown）**：用户输入的待办、粗目标、学习资料链接或活动心得**全部收进待办清单**，自动归为 `action`（行动与项目）/ `reference`（学习与资料）/ `idea`（想法与心得）三类，并将「原始事实/链接（`context`）」与「AI 切入分析（`analysis`）+ 可勾选步骤清单（`steps_json`）」分栏存储，支持子步骤打勾、一键拎出为今日焦点、按需触发 AI 重新/深入拆解，以及一键复制完整 Markdown 方案。
 3. **确定性优先（Patch Ops + 双写轻交互）**：
    * AI 不重写全量状态，只输出**增量操作指令（Patch Ops）**，由后端校验并在同步事务内确定性落库。
    * 仪表盘的轻交互按钮采用**双写机制**：点击后后端**同一事务内直写任务状态**（UI 零延迟反馈），同时**自动往 `raw_logs` 追加一条事件记录**留底，不触发额外的 LLM 调用。
@@ -106,7 +106,10 @@ PRAGMA foreign_keys = ON;
 | --- | --- | --- |
 | `id` | TEXT PK | 短唯一 ID，如 `t_101`（便于 LLM 精准引用，降低幻觉） |
 | `title` | TEXT NOT NULL | AI 提炼的简明行动项 |
-| `context` | TEXT NOT NULL DEFAULT `''` | 相关背景与细节摘要 |
+| `context` | TEXT NOT NULL DEFAULT `''` | 用户原始事实、链接与补充脉络（与 AI 拆解严格分栏） |
+| `category` | TEXT NOT NULL DEFAULT `'action'` | AI 自动归类：`action`（行动与项目）/ `reference`（学习与资料）/ `idea`（想法与心得） |
+| `analysis` | TEXT NOT NULL DEFAULT `''` | AI 一句话切入分析（单步小事为空） |
+| `steps_json` | TEXT NOT NULL DEFAULT `'[]'` | 结构化可执行子步骤 JSON 数组（`[{ id, title, done, promoted_task_id? }]`） |
 | `status` | TEXT NOT NULL DEFAULT `'active'` | `active` / `done` / `dropped` / `snoozed` / `ignored` |
 | `due_date` | TEXT | 明确截止日期（`YYYY-MM-DD`，可空） |
 | `snooze_until` | TEXT | 延后提醒日期（`YYYY-MM-DD`，可空；小于等于本地今日时自动唤醒为 `active`） |
@@ -330,6 +333,8 @@ export const ReviewerResponseSchema = z.object({
 | `GET /api/logs?limit=50&offset=0&q=&from=&to=&status=` | Cookie 或 Bearer | 分页、关键词与日期/状态筛选原始记录流 |
 | `GET /api/dashboard` | Cookie 或 Bearer | 惰性唤醒过期 `snoozed` 后一次性返回 `daily_brief`、未读简报、焦点/打捞/活跃/归档任务及 `sync_state` |
 | `POST /api/tasks/:id/action` | Cookie 或 Bearer | 轻交互双写（`complete` / `snooze_3d` / `snooze_7d` / `drop` / `ignore` / `restore` / `focus` / `unfocus`） |
+| `POST /api/tasks/:id/steps` | Cookie 或 Bearer | 子步骤双写：勾选完成（`toggle`）或一键拎出为今日焦点子任务（`promote`） |
+| `POST /api/tasks/:id/breakdown` | Cookie 或 Bearer | 触发单条 AI 任务化深度拆解（内置 API 直接写回 `analysis` + `steps`，外部 Agent 模式派发作业） |
 | `POST /api/sync` | Cookie | 跳过防抖立即整理，并把 `failed` 日志重新入队 |
 | `GET /api/reviews?limit=20` | Cookie 或 Bearer | 历史简报列表 |
 | `POST /api/reviews/:id/read` | Cookie 或 Bearer | 未读简报标记已读 |
@@ -370,7 +375,8 @@ export const ReviewerResponseSchema = z.object({
    * 仅当存在 `zombie_reason` 非空的活跃任务时渲染，展示 AI 给出的拆解或放弃建议，附带 `[完成]` `[推迟一周]` `[放弃]`。
 
 5. **待办清单 / 其余待办与底部归档折叠区**
-   * 有今日焦点时标题显示 `其余待办`，无今日焦点时显示 `待办清单`（副注说明暂未排入今日焦点），以列表展示活跃任务与单行上下文预览，展示 `衍生自 …` / `已衍生 N` 关系徽章与截止日期；行内突出 `[衍生/补充]` 与 `[完成]`，把 `[置顶今日焦点]`、`[推迟3天]`、`[放弃]`、`[误识别]` 收进更多菜单；点击展开可查看完整上下文（URL 自动可点）、已衍生子项列表与关联原始日志。
+   * 有今日焦点时标题显示 `其余待办`，无今日焦点时显示 `待办清单`，顶部提供**自动视图胶囊**（`全部` / `行动与项目` / `学习与资料` / `想法与心得`）与**即时搜索框**（零前置录入表单）。
+   * 折叠态直露 `步骤 done/total` 进度与 `下一步：…`，行内突出 `[衍生/补充]` 与 `[完成]`；展开后分栏呈现 `AI 切入分析`、可勾选与一键 `[拎出今天做]` 的步骤清单、可点链接的原始记录、已衍生子项列表，并支持 `[AI 拆解分析]` 与一键 `[复制方案]`（Markdown）。
    * 底部默认折叠“已延后（Snoozed）与近期归档”，每项右侧提供 `[恢复]`；每次点击任意轻按钮后底部浮出 5 秒 `已标记完成 —— [撤销]` 提示条。
 
 6. **原始记录流抽屉 & 设置抽屉**

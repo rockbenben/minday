@@ -90,6 +90,14 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
       CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id);
     `);
   },
+  (db) => {
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT 'action';
+      ALTER TABLE tasks ADD COLUMN analysis TEXT NOT NULL DEFAULT '';
+      ALTER TABLE tasks ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]';
+      CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category);
+    `);
+  },
 ];
 
 function migrate(db: DatabaseSync): void {

@@ -4,22 +4,33 @@ import {
   CheckOutlined,
   ClockCircleOutlined,
   CloseOutlined,
+  CopyOutlined,
+  DownOutlined,
   MessageOutlined,
   MoreOutlined,
+  RightOutlined,
   RollbackOutlined,
   StopOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
-import type { TaskAction, TaskItem } from '../../shared/types.js';
-import { renderTextWithLinks } from '../utils/renderTextWithLinks.js';
+import type { TaskAction, TaskItem, TaskStep } from '../../shared/types.js';
+import { copyToClipboard } from '../utils/clipboard.js';
+import { CATEGORY_META, formatTaskMarkdown } from '../utils/taskMarkdown.js';
+import { TaskDetailPanel } from './TaskDetailPanel.js';
 
-interface FocusSectionProps {
+export interface FocusSectionProps {
   today: string;
   dailyBrief: string;
   dailyBriefAt: string | null;
   tasks: TaskItem[];
   childrenByParentId?: Map<string, TaskItem[]>;
+  breakingDownId?: string | null;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onFollowUp?: (task: TaskItem) => void;
+  onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
+  onPromoteStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
+  onBreakdown?: (task: TaskItem) => Promise<void>;
+  onCopied?: (ok: boolean) => void;
 }
 
 function dueBadge(dueDate: string | null, today: string) {
@@ -42,12 +53,16 @@ export function FocusSection({
   dailyBriefAt,
   tasks,
   childrenByParentId,
+  breakingDownId,
   onAction,
   onFollowUp,
+  onToggleStep,
+  onPromoteStep,
+  onBreakdown,
+  onCopied,
 }: FocusSectionProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  // 摘要可能来自昨天（定时回顾没跑/失败时），标出日期，避免被误读成"今天的安排"。
   const briefDate = dailyBriefAt ? dailyBriefAt.slice(0, 10) : '';
   const briefLabel =
     briefDate && briefDate !== today ? `${briefDate.slice(5)} 摘要：${dailyBrief}` : dailyBrief;
@@ -60,6 +75,12 @@ export function FocusSection({
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleBreakdownClick = async (task: TaskItem) => {
+    if (!onBreakdown) return;
+    setExpandedId(task.id);
+    await onBreakdown(task);
   };
 
   if (!dailyBrief && tasks.length === 0) return null;
@@ -93,13 +114,23 @@ export function FocusSection({
         {tasks.map((task) => {
           const expanded = expandedId === task.id;
           const derivedChildren = childrenByParentId?.get(task.id) ?? [];
-          const hasDetails = Boolean(
-            task.context || task.source_log_content || derivedChildren.length > 0,
-          );
+          const totalSteps = task.steps.length;
+          const doneSteps = task.steps.filter((s) => s.done).length;
+          const nextStep = task.steps.find((s) => !s.done);
+          const hasBreakdown = Boolean(task.analysis.trim() || totalSteps > 0);
+          const isBreakingDown = breakingDownId === task.id;
           const moreBusy =
             busyKey === `${task.id}:unfocus` ||
             busyKey === `${task.id}:drop` ||
             busyKey === `${task.id}:ignore`;
+
+          const collapsedSummary =
+            totalSteps > 0
+              ? nextStep
+                ? `下一步：${nextStep.title}`
+                : '全部拆解步骤已完成'
+              : task.analysis.trim() || task.context.trim();
+
           return (
             <div
               key={task.id}
@@ -107,68 +138,68 @@ export function FocusSection({
             >
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
                 <div
-                  className={`min-w-0 flex-1 ${hasDetails ? 'cursor-pointer' : ''}`}
-                  role={hasDetails ? 'button' : undefined}
-                  tabIndex={hasDetails ? 0 : undefined}
-                  aria-expanded={hasDetails ? expanded : undefined}
-                  onClick={
-                    hasDetails ? () => setExpandedId(expanded ? null : task.id) : undefined
-                  }
-                  onKeyDown={
-                    hasDetails
-                      ? (e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setExpandedId(expanded ? null : task.id);
-                          }
-                        }
-                      : undefined
-                  }
+                  className="min-w-0 flex-1 cursor-pointer"
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedId(expanded ? null : task.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setExpandedId(expanded ? null : task.id);
+                    }
+                  }}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-zinc-100">
-                      {task.title}
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-zinc-600 group-hover:text-zinc-400 shrink-0 transition-colors">
+                      {expanded ? <DownOutlined /> : <RightOutlined />}
                     </span>
-                    {dueBadge(task.due_date, today)}
-                    {task.mention_count >= 2 && (
-                      <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
-                    )}
-                    {task.parent_task_id && (
-                      <Tag className="!m-0 text-[11px] text-zinc-400">
-                        衍生自 {task.parent_task_title ?? task.parent_task_id}
-                      </Tag>
-                    )}
-                    {derivedChildren.length > 0 && (
-                      <Tag color="cyan" className="!m-0 text-[11px]">
-                        已衍生 {derivedChildren.length}
-                      </Tag>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-zinc-100">
+                        {task.title}
+                      </span>
+                      {task.category !== 'action' && (
+                        <Tag
+                          color={CATEGORY_META[task.category].tagColor}
+                          className="!m-0 text-[11px]"
+                        >
+                          {CATEGORY_META[task.category].shortLabel}
+                        </Tag>
+                      )}
+                      {totalSteps > 0 && (
+                        <Tag
+                          color={doneSteps === totalSteps ? 'success' : 'default'}
+                          className="!m-0 text-[11px]"
+                        >
+                          步骤 {doneSteps}/{totalSteps}
+                        </Tag>
+                      )}
+                      {dueBadge(task.due_date, today)}
+                      {task.mention_count >= 2 && (
+                        <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
+                      )}
+                      {task.parent_task_id && (
+                        <Tag className="!m-0 text-[11px] text-zinc-400">
+                          衍生自 {task.parent_task_title ?? task.parent_task_id}
+                        </Tag>
+                      )}
+                      {derivedChildren.length > 0 && (
+                        <Tag color="cyan" className="!m-0 text-[11px]">
+                          已衍生 {derivedChildren.length}
+                        </Tag>
+                      )}
+                    </div>
                   </div>
-                  {task.context && (
+                  {!expanded && collapsedSummary && (
                     <p
-                      className={`mt-1 text-xs text-zinc-400 whitespace-pre-wrap m-0 ${
-                        expanded ? '' : 'line-clamp-1'
+                      className={`mt-1 pl-4 text-xs line-clamp-1 m-0 ${
+                        totalSteps > 0 && nextStep
+                          ? 'text-emerald-400/85'
+                          : 'text-zinc-400'
                       }`}
                     >
-                      {expanded ? renderTextWithLinks(task.context) : task.context}
+                      {collapsedSummary}
                     </p>
-                  )}
-                  {expanded && derivedChildren.length > 0 && (
-                    <div className="mt-2 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 space-y-1">
-                      <div className="text-[11px] text-zinc-500">
-                        已衍生事项（{derivedChildren.length}）
-                      </div>
-                      {derivedChildren.map((child) => (
-                        <div key={child.id} className="text-xs text-zinc-300 truncate">
-                          · {child.title}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {expanded && task.source_log_content && (
-                    <div className="mt-2 rounded-lg bg-zinc-900/70 px-2.5 py-1.5 text-[11px] text-zinc-500 whitespace-pre-wrap">
-                      来源记录：{renderTextWithLinks(task.source_log_content)}
-                    </div>
                   )}
                 </div>
 
@@ -208,6 +239,21 @@ export function FocusSection({
                     trigger={['click']}
                     menu={{
                       items: [
+                        ...(onBreakdown
+                          ? [
+                              {
+                                key: 'breakdown',
+                                icon: <ThunderboltOutlined />,
+                                label: hasBreakdown ? 'AI 重新拆解' : 'AI 拆解分析',
+                                disabled: isBreakingDown,
+                              },
+                            ]
+                          : []),
+                        {
+                          key: 'copy_md',
+                          icon: <CopyOutlined />,
+                          label: '复制 Markdown 方案',
+                        },
                         {
                           key: 'unfocus',
                           icon: <RollbackOutlined />,
@@ -227,20 +273,51 @@ export function FocusSection({
                           disabled: moreBusy,
                         },
                       ],
-                      onClick: ({ key }) => void run(task, key as TaskAction),
+                      onClick: ({ key, domEvent }) => {
+                        if (key === 'breakdown') {
+                          void handleBreakdownClick(task);
+                        } else if (key === 'copy_md') {
+                          const anchor =
+                            domEvent.currentTarget instanceof HTMLElement
+                              ? domEvent.currentTarget
+                              : null;
+                          void copyToClipboard(
+                            formatTaskMarkdown(task, derivedChildren),
+                            anchor,
+                          ).then((ok) => onCopied?.(ok));
+                        } else {
+                          void run(task, key as TaskAction);
+                        }
+                      },
                     }}
                   >
                     <Button
                       size="small"
                       type="text"
                       icon={<MoreOutlined />}
-                      loading={moreBusy}
+                      loading={moreBusy || isBreakingDown}
                       aria-label="更多操作"
                       className="text-zinc-400 hover:text-zinc-100"
                     />
                   </Dropdown>
                 </div>
               </div>
+
+              {expanded && (
+                <TaskDetailPanel
+                  task={task}
+                  derivedChildren={derivedChildren}
+                  isFocus
+                  focusActionLoading={busyKey === `${task.id}:unfocus`}
+                  breakingDown={isBreakingDown}
+                  onAction={run}
+                  onFollowUp={onFollowUp}
+                  onToggleStep={onToggleStep}
+                  onPromoteStep={onPromoteStep}
+                  onBreakdown={onBreakdown ? handleBreakdownClick : undefined}
+                  onCopied={onCopied}
+                />
+              )}
             </div>
           );
         })}

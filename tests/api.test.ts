@@ -1136,4 +1136,119 @@ describe('REST API integration', () => {
 
     db.close();
   });
+
+  it('supports AI task breakdown, step toggle, idempotent step promote to focus, and step checklist export', async () => {
+    const breakdownReply = JSON.stringify({
+      category: 'idea',
+      analysis: '核心抓手：优先做面向普通人的轻量小应用原型，先入群收集真实反馈。',
+      steps: [
+        '加入 waytoagi 与 42 章经社群',
+        '列出 3 个普通人高频痛点小场景',
+        '选 1 个场景周末做出最小可用 Demo',
+      ],
+    });
+    const { db, app } = createTestContext({ llmReply: breakdownReply });
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    db.prepare(
+      `INSERT INTO tasks (id, title, context, category, analysis, steps_json, status, is_focus, created_at, updated_at)
+       VALUES ('t_301', '利用 AIE 2026 心得', '- waytoagi 加入社群\n- 小应用化?', 'action', '', '[]', 'active', 0, '2026-12-13T10:00:00+08:00', '2026-12-13T10:00:00+08:00')`,
+    ).run();
+
+    // 1. Run on-demand AI breakdown in api mode
+    const bdRes = await app.request('http://127.0.0.1:3000/api/tasks/t_301/breakdown', {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(bdRes.status).toBe(200);
+    const bdJson = (await bdRes.json()) as { ok: boolean; mode: string; task: { category: string; analysis: string; steps: Array<{ id: string; title: string; done: boolean }> } };
+    expect(bdJson.ok).toBe(true);
+    expect(bdJson.mode).toBe('api');
+    expect(bdJson.task.category).toBe('idea');
+    expect(bdJson.task.analysis).toContain('轻量小应用原型');
+    expect(bdJson.task.steps).toHaveLength(3);
+    expect(bdJson.task.steps[0]).toMatchObject({ id: 's_1', title: '加入 waytoagi 与 42 章经社群', done: false });
+
+    // 2. Toggle step s_2 done
+    const toggleRes = await app.request('http://127.0.0.1:3000/api/tasks/t_301/steps', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'toggle', step_id: 's_2' }),
+    });
+    expect(toggleRes.status).toBe(200);
+    const toggleJson = (await toggleRes.json()) as { task: { steps: Array<{ id: string; done: boolean }> } };
+    expect(toggleJson.task.steps.find((s) => s.id === 's_2')?.done).toBe(true);
+
+    // 3. Promote step s_1 into Today's Focus (and verify idempotency on 2nd promote)
+    const prom1 = await app.request('http://127.0.0.1:3000/api/tasks/t_301/steps', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'promote', step_id: 's_1' }),
+    });
+    expect(prom1.status).toBe(200);
+    const prom1Json = (await prom1.json()) as {
+      task: { steps: Array<{ id: string; promoted_task_id?: string | null }> };
+      promoted_task: { id: string; title: string; is_focus: number; parent_task_id: string | null; parent_task_title: string | null };
+    };
+    expect(prom1Json.promoted_task).toMatchObject({
+      title: '加入 waytoagi 与 42 章经社群',
+      is_focus: 1,
+      parent_task_id: 't_301',
+      parent_task_title: '利用 AIE 2026 心得',
+    });
+    const childId = prom1Json.promoted_task.id;
+    expect(prom1Json.task.steps.find((s) => s.id === 's_1')?.promoted_task_id).toBe(childId);
+
+    const prom2 = await app.request('http://127.0.0.1:3000/api/tasks/t_301/steps', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'promote', step_id: 's_1' }),
+    });
+    expect(prom2.status).toBe(200);
+    const prom2Json = (await prom2.json()) as { promoted_task: { id: string } };
+    expect(prom2Json.promoted_task.id).toBe(childId);
+
+    // 4. Re-running breakdown preserves done & promoted_task_id on matching step titles
+    const bdAgain = await app.request('http://127.0.0.1:3000/api/tasks/t_301/breakdown', {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(bdAgain.status).toBe(200);
+    const bdAgainJson = (await bdAgain.json()) as {
+      task: { steps: Array<{ id: string; title: string; done: boolean; promoted_task_id?: string | null }> };
+    };
+    expect(bdAgainJson.task.steps[0]?.promoted_task_id).toBe(childId);
+    expect(bdAgainJson.task.steps[1]?.done).toBe(true);
+
+    // 5. Markdown export renders analysis and checked/unchecked steps
+    const mdRes = await app.request('http://127.0.0.1:3000/api/export?format=markdown', {
+      headers: { cookie },
+    });
+    expect(mdRes.status).toBe(200);
+    const mdText = await mdRes.text();
+    expect(mdText).toContain('AI 切入分析：核心抓手');
+    expect(mdText).toContain('- [ ] 加入 waytoagi 与 42 章经社群');
+    expect(mdText).toContain('- [x] 列出 3 个普通人高频痛点小场景');
+
+    // 6. External mode breakdown enqueues pending log + reduce job
+    await app.request('http://127.0.0.1:3000/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ aiMode: 'external' }),
+    });
+    const extBdRes = await app.request('http://127.0.0.1:3000/api/tasks/t_301/breakdown', {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(extBdRes.status).toBe(200);
+    const extBdJson = (await extBdRes.json()) as { ok: boolean; mode: string; dispatched: boolean };
+    expect(extBdJson).toMatchObject({ ok: true, mode: 'external', dispatched: true });
+
+    db.close();
+  });
 });

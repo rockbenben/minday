@@ -11,7 +11,7 @@ import { ReviewBanner, ReviewDrawer } from './components/ReviewBanner.js';
 import { SettingsDrawer } from './components/SettingsDrawer.js';
 import { TaskList } from './components/TaskList.js';
 import { ZombieSection } from './components/ZombieSection.js';
-import type { DashboardResponse, TaskAction, TaskItem } from '../shared/types.js';
+import type { DashboardResponse, TaskAction, TaskItem, TaskStep } from '../shared/types.js';
 
 const ACTION_LABEL: Record<TaskAction, string> = {
   complete: '已完成',
@@ -33,6 +33,7 @@ function Workbench() {
   const [capturePrefill, setCapturePrefill] = useState<{ text: string; seq: number } | null>(
     null,
   );
+  const [breakingDownId, setBreakingDownId] = useState<string | null>(null);
   const [undoItem, setUndoItem] = useState<{
     taskId: string;
     title: string;
@@ -208,6 +209,57 @@ function Workbench() {
     }
   };
 
+  const handleToggleStep = async (task: TaskItem, step: TaskStep) => {
+    try {
+      await api.taskStepAction(task.id, { action: 'toggle', step_id: step.id });
+      await fetchDashboard();
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    }
+  };
+
+  const handlePromoteStep = async (task: TaskItem, step: TaskStep) => {
+    try {
+      const res = await api.taskStepAction(task.id, { action: 'promote', step_id: step.id });
+      await fetchDashboard();
+      msgApi.success(`已拎出到今日焦点：${res.promoted_task?.title ?? step.title}`);
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    }
+  };
+
+  const handleBreakdownTask = async (task: TaskItem) => {
+    setBreakingDownId(task.id);
+    try {
+      const res = await api.breakdownTask(task.id);
+      if (res.dispatched) {
+        if (res.webhookError) {
+          msgApi.warning(`已派发拆解任务给外部 Agent，但 Webhook 失败：${res.webhookError}`);
+        } else {
+          msgApi.success('已派发拆解任务给外部 Agent');
+        }
+      } else {
+        msgApi.success(`已完成「${task.title}」的任务拆解`);
+      }
+      await fetchDashboard();
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    } finally {
+      setBreakingDownId(null);
+    }
+  };
+
+  const handleCopiedMarkdown = useCallback(
+    (ok: boolean) => {
+      if (ok) {
+        msgApi.success('已复制完整 Markdown 方案');
+      } else {
+        msgApi.error('复制失败，请检查浏览器剪贴板权限');
+      }
+    },
+    [msgApi],
+  );
+
   const handleDismissReview = async (id: number) => {
     try {
       await api.markReviewRead(id);
@@ -327,8 +379,13 @@ function Workbench() {
               dailyBriefAt={dashboard.daily_brief_at}
               tasks={dashboard.focus_tasks}
               childrenByParentId={childrenByParentId}
+              breakingDownId={breakingDownId}
               onAction={handleTaskAction}
               onFollowUp={handleFollowUpTask}
+              onToggleStep={handleToggleStep}
+              onPromoteStep={handlePromoteStep}
+              onBreakdown={handleBreakdownTask}
+              onCopied={handleCopiedMarkdown}
             />
 
             <ZombieSection
@@ -346,10 +403,15 @@ function Workbench() {
               hasFocusTasks={dashboard.focus_tasks.length > 0}
               hasAnyTasks={hasAnyTasks}
               syncState={syncState}
+              breakingDownId={breakingDownId}
               onAction={handleTaskAction}
               onOpenSettings={() => setSettingsOpen(true)}
               onPrefillCapture={prefillCapture}
               onFollowUp={handleFollowUpTask}
+              onToggleStep={handleToggleStep}
+              onPromoteStep={handlePromoteStep}
+              onBreakdown={handleBreakdownTask}
+              onCopied={handleCopiedMarkdown}
             />
           </>
         )}

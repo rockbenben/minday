@@ -169,7 +169,16 @@ export function createApp(deps: AppDependencies): Hono {
   app.route('/api/dashboard', createDashboardRoutes(deps.db, deps.queue, tz));
 
   app.use('/api/tasks/*', requireCaptureAuth);
-  app.route('/api/tasks', createTaskRoutes(deps.db, tz, events));
+  app.route(
+    '/api/tasks',
+    createTaskRoutes(deps.db, deps.queue, {
+      tz,
+      env,
+      llmCaller: deps.llmCaller,
+      fetchFn: deps.fetchFn,
+      events,
+    }),
+  );
 
   app.use('/api/agent/*', requireCaptureAuth);
   app.use('/api/agent', requireCaptureAuth);

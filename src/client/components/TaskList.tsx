@@ -1,30 +1,43 @@
 import { useState } from 'react';
-import { Button, Dropdown, Empty, Tag, type MenuProps } from 'antd';
+import { Button, Dropdown, Empty, Input, Tag, type MenuProps } from 'antd';
 import {
   CheckOutlined,
   ClockCircleOutlined,
   CloseOutlined,
+  CopyOutlined,
   DownOutlined,
   MessageOutlined,
   MoreOutlined,
   PushpinOutlined,
   RightOutlined,
   RollbackOutlined,
+  SearchOutlined,
   SettingOutlined,
   StopOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
-import type { SyncState, TaskAction, TaskItem, TaskStatus } from '../../shared/types.js';
-import { renderTextWithLinks } from '../utils/renderTextWithLinks.js';
+import type {
+  SyncState,
+  TaskAction,
+  TaskCategory,
+  TaskItem,
+  TaskStatus,
+  TaskStep,
+} from '../../shared/types.js';
+import { copyToClipboard } from '../utils/clipboard.js';
+import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
+import { CATEGORY_META, formatTaskMarkdown } from '../utils/taskMarkdown.js';
+import { TaskDetailPanel } from './TaskDetailPanel.js';
 
-const ACTIVE_PREVIEW_LIMIT = 10;
+const ACTIVE_PREVIEW_LIMIT = 12;
 
 const ONBOARDING_EXAMPLES = [
   '明天下午三点给客户发报价单',
   'steam 游戏发布准备',
-  '学习 FDE 认证课程，后面有空慢慢看',
+  'FDE 认证 https://cloud.tencent.com/edu/learning/course-4742',
 ];
 
-interface TaskListProps {
+export interface TaskListProps {
   today: string;
   activeTasks: TaskItem[];
   snoozedTasks: TaskItem[];
@@ -33,19 +46,34 @@ interface TaskListProps {
   hasFocusTasks: boolean;
   hasAnyTasks: boolean;
   syncState?: SyncState;
+  breakingDownId?: string | null;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onOpenSettings?: () => void;
   onPrefillCapture?: (text: string) => void;
   onFollowUp?: (task: TaskItem) => void;
+  onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
+  onPromoteStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
+  onBreakdown?: (task: TaskItem) => Promise<void>;
+  onCopied?: (ok: boolean) => void;
 }
 
 const ARCHIVE_STATUS_LABEL: Record<TaskStatus, { text: string; color: string }> = {
-  active: { text: '活跃', color: 'default' },
+  active: { text: '待办', color: 'default' },
   done: { text: '已完成', color: 'success' },
   dropped: { text: '已放弃', color: 'default' },
   snoozed: { text: '已延后', color: 'processing' },
   ignored: { text: '误识别', color: 'default' },
 };
+
+function matchesTaskQuery(task: TaskItem, qLower: string): boolean {
+  if (!qLower) return true;
+  if (task.title.toLowerCase().includes(qLower)) return true;
+  if (task.context.toLowerCase().includes(qLower)) return true;
+  if (task.analysis.toLowerCase().includes(qLower)) return true;
+  if (task.parent_task_title?.toLowerCase().includes(qLower)) return true;
+  if (task.source_log_content?.toLowerCase().includes(qLower)) return true;
+  return task.steps.some((s) => s.title.toLowerCase().includes(qLower));
+}
 
 export function TaskList({
   today,
@@ -56,14 +84,21 @@ export function TaskList({
   hasFocusTasks,
   hasAnyTasks,
   syncState,
+  breakingDownId,
   onAction,
   onOpenSettings,
   onPrefillCapture,
   onFollowUp,
+  onToggleStep,
+  onPromoteStep,
+  onBreakdown,
+  onCopied,
 }: TaskListProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showFolded, setShowFolded] = useState(false);
   const [showAllActive, setShowAllActive] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<'all' | TaskCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const run = async (task: TaskItem, action: TaskAction) => {
@@ -76,18 +111,49 @@ export function TaskList({
     }
   };
 
+  const handleBreakdownClick = async (task: TaskItem) => {
+    if (!onBreakdown) return;
+    setExpandedId(task.id);
+    await onBreakdown(task);
+  };
+
+  const categoryCounts: Record<TaskCategory, number> = {
+    action: 0,
+    reference: 0,
+    idea: 0,
+  };
+  for (const t of activeTasks) {
+    categoryCounts[t.category] = (categoryCounts[t.category] ?? 0) + 1;
+  }
+
+  const qLower = searchQuery.trim().toLowerCase();
+  const isFiltering = categoryFilter !== 'all' || qLower !== '';
+
+  const filteredActiveTasks = activeTasks.filter((task) => {
+    if (categoryFilter !== 'all' && task.category !== categoryFilter) return false;
+    return matchesTaskQuery(task, qLower);
+  });
+
   const foldedCount = snoozedTasks.length + archivedTasks.length;
-  // 记录用久了活跃任务会很多，默认只露前 10 条，其余点「展开全部」再看，避免看板被长列表淹没。
-  const hiddenActiveCount = Math.max(activeTasks.length - ACTIVE_PREVIEW_LIMIT, 0);
+  const hiddenActiveCount = isFiltering
+    ? 0
+    : Math.max(filteredActiveTasks.length - ACTIVE_PREVIEW_LIMIT, 0);
   const visibleActiveTasks =
     hiddenActiveCount === 0 || showAllActive
-      ? activeTasks
-      : activeTasks.slice(0, ACTIVE_PREVIEW_LIMIT);
+      ? filteredActiveTasks
+      : filteredActiveTasks.slice(0, ACTIVE_PREVIEW_LIMIT);
+
+  const filterPills: Array<{ key: 'all' | TaskCategory; label: string; count: number }> = [
+    { key: 'all', label: '全部', count: activeTasks.length },
+    { key: 'action', label: CATEGORY_META.action.label, count: categoryCounts.action },
+    { key: 'reference', label: CATEGORY_META.reference.label, count: categoryCounts.reference },
+    { key: 'idea', label: CATEGORY_META.idea.label, count: categoryCounts.idea },
+  ];
 
   return (
     <div className="space-y-6">
       <section className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400 m-0">
               {hasFocusTasks ? '其余待办' : '待办清单'}{' '}
@@ -100,6 +166,46 @@ export function TaskList({
             )}
           </div>
         </div>
+
+        {activeTasks.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {filterPills.map((pill) => {
+                const active = categoryFilter === pill.key;
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    onClick={() => setCategoryFilter(pill.key)}
+                    className={`rounded-full border px-2.5 py-0.5 text-xs transition cursor-pointer ${
+                      active
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                        : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                    }`}
+                  >
+                    {pill.label}
+                    {pill.count > 0 ? ` · ${pill.count}` : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            <search className="w-full sm:w-56">
+              <Input
+                name="minday-task-search"
+                role="searchbox"
+                enterKeyHint="search"
+                {...NO_AUTOFILL_INPUT_PROPS}
+                size="small"
+                allowClear
+                prefix={<SearchOutlined className="text-zinc-500" />}
+                placeholder="搜标题、链接或拆解步骤..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </search>
+          </div>
+        )}
 
         {activeTasks.length === 0 ? (
           !hasAnyTasks ? (
@@ -129,10 +235,10 @@ export function TaskList({
               <div className="rounded-xl border border-dashed border-zinc-800 bg-[#141417]/60 px-5 py-5 space-y-3">
                 <div className="text-center space-y-1">
                   <div className="text-sm font-medium text-zinc-200">
-                    随便记点什么，默认收进待办清单，随时在此基础上衍生
+                    待办、想法、心得或链接都丢进来，AI 自动按任务拆解分析
                   </div>
                   <div className="text-xs text-zinc-500">
-                    不用填表单、不用选分类；有明确期限或急事时再浮入今日焦点
+                    不用填表单、不用手动打标签；后续随时勾选步骤、拎出焦点或复制方案开干
                   </div>
                 </div>
                 <div className="flex flex-wrap justify-center gap-2">
@@ -167,233 +273,258 @@ export function TaskList({
               {hasFocusTasks ? '暂无其余待办' : '暂无活跃待办'}
             </div>
           )
+        ) : filteredActiveTasks.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-zinc-800 bg-[#141417]/40 px-4 py-6 text-center space-y-2">
+            <div className="text-xs text-zinc-400">没有匹配的条目</div>
+            <Button
+              size="small"
+              type="link"
+              className="!text-xs"
+              onClick={() => {
+                setCategoryFilter('all');
+                setSearchQuery('');
+              }}
+            >
+              清除筛选条件
+            </Button>
+          </div>
         ) : (
           <>
-          <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-[#141417] overflow-hidden">
-            {visibleActiveTasks.map((task) => {
-              const expanded = expandedId === task.id;
-              const overdue = Boolean(task.due_date && task.due_date < today);
-              const isToday = Boolean(task.due_date && task.due_date === today);
-              const derivedChildren = childrenByParentId?.get(task.id) ?? [];
-              const moreBusy =
-                busyKey === `${task.id}:focus` ||
-                busyKey === `${task.id}:snooze_3d` ||
-                busyKey === `${task.id}:drop` ||
-                busyKey === `${task.id}:ignore`;
-              const moreItems: MenuProps['items'] = [
-                {
-                  key: 'focus',
-                  icon: <PushpinOutlined />,
-                  label: '置顶今日焦点',
-                  disabled: moreBusy,
-                },
-                {
-                  key: 'snooze_3d',
-                  icon: <ClockCircleOutlined />,
-                  label: '推迟 3 天',
-                  disabled: moreBusy,
-                },
-                {
-                  key: 'drop',
-                  icon: <CloseOutlined />,
-                  label: '放弃任务',
-                  disabled: moreBusy,
-                },
-                {
-                  key: 'ignore',
-                  icon: <StopOutlined />,
-                  label: '标为误识别',
-                  disabled: moreBusy,
-                },
-              ];
-              return (
-                <div
-                  key={task.id}
-                  className="group px-3.5 py-2.5 hover:bg-zinc-900/50 transition-colors"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
-                    <div
-                      className="min-w-0 flex-1 cursor-pointer"
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={expanded}
-                      onClick={() => setExpandedId(expanded ? null : task.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setExpandedId(expanded ? null : task.id);
-                        }
-                      }}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] text-zinc-600 group-hover:text-zinc-400 shrink-0 transition-colors">
-                          {expanded ? <DownOutlined /> : <RightOutlined />}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2 min-w-0">
-                          <span className="text-sm text-zinc-200">{task.title}</span>
-                          {task.due_date && (
-                            <Tag
-                              color={overdue ? 'error' : isToday ? 'warning' : 'default'}
-                              className="!m-0 text-[11px]"
-                            >
-                              {overdue
-                                ? `已逾期 ${task.due_date}`
-                                : isToday
-                                  ? '今天到期'
-                                  : task.due_date}
-                            </Tag>
-                          )}
-                          {task.mention_count >= 2 && (
-                            <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
-                          )}
-                          {task.parent_task_id && (
-                            <Tag className="!m-0 text-[11px] text-zinc-400">
-                              衍生自 {task.parent_task_title ?? task.parent_task_id}
-                            </Tag>
-                          )}
-                          {derivedChildren.length > 0 && (
-                            <Tag color="cyan" className="!m-0 text-[11px]">
-                              已衍生 {derivedChildren.length}
-                            </Tag>
-                          )}
-                        </div>
-                      </div>
-                      {!expanded && task.context.trim() && (
-                        <p className="mt-0.5 pl-4 text-xs text-zinc-500 line-clamp-1 m-0">
-                          {task.context}
-                        </p>
-                      )}
-                    </div>
+            <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-[#141417] overflow-hidden">
+              {visibleActiveTasks.map((task) => {
+                const expanded = expandedId === task.id;
+                const overdue = Boolean(task.due_date && task.due_date < today);
+                const isToday = Boolean(task.due_date && task.due_date === today);
+                const derivedChildren = childrenByParentId?.get(task.id) ?? [];
+                const totalSteps = task.steps.length;
+                const doneSteps = task.steps.filter((s) => s.done).length;
+                const nextStep = task.steps.find((s) => !s.done);
+                const hasBreakdown = Boolean(task.analysis.trim() || totalSteps > 0);
+                const isBreakingDown = breakingDownId === task.id;
 
-                    <div className="flex flex-wrap items-center gap-1 shrink-0 sm:opacity-80 sm:group-hover:opacity-100 transition-opacity">
-                      {onFollowUp && (
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<MessageOutlined />}
-                          onClick={() => onFollowUp(task)}
-                          className="text-zinc-300 hover:text-emerald-300"
-                        >
-                          衍生/补充
-                        </Button>
-                      )}
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<CheckOutlined />}
-                        loading={busyKey === `${task.id}:complete`}
-                        onClick={() => void run(task, 'complete')}
-                        className="text-emerald-400 hover:text-emerald-300"
-                      >
-                        完成
-                      </Button>
-                      <Dropdown
-                        trigger={['click']}
-                        menu={{
-                          items: moreItems,
-                          onClick: ({ key }) => void run(task, key as TaskAction),
+                const moreBusy =
+                  busyKey === `${task.id}:focus` ||
+                  busyKey === `${task.id}:snooze_3d` ||
+                  busyKey === `${task.id}:drop` ||
+                  busyKey === `${task.id}:ignore`;
+
+                const moreItems: MenuProps['items'] = [
+                  ...(onBreakdown
+                    ? [
+                        {
+                          key: 'breakdown',
+                          icon: <ThunderboltOutlined />,
+                          label: hasBreakdown ? 'AI 重新拆解' : 'AI 拆解分析',
+                          disabled: isBreakingDown,
+                        },
+                      ]
+                    : []),
+                  {
+                    key: 'copy_md',
+                    icon: <CopyOutlined />,
+                    label: '复制 Markdown 方案',
+                  },
+                  {
+                    key: 'focus',
+                    icon: <PushpinOutlined />,
+                    label: '置顶今日焦点',
+                    disabled: moreBusy,
+                  },
+                  {
+                    key: 'snooze_3d',
+                    icon: <ClockCircleOutlined />,
+                    label: '推迟 3 天',
+                    disabled: moreBusy,
+                  },
+                  {
+                    key: 'drop',
+                    icon: <CloseOutlined />,
+                    label: '放弃任务',
+                    disabled: moreBusy,
+                  },
+                  {
+                    key: 'ignore',
+                    icon: <StopOutlined />,
+                    label: '标为误识别',
+                    disabled: moreBusy,
+                  },
+                ];
+
+                const collapsedSummary =
+                  totalSteps > 0
+                    ? nextStep
+                      ? `下一步：${nextStep.title}`
+                      : '全部拆解步骤已完成，可标记完成或继续衍生'
+                    : task.analysis.trim() || task.context.trim();
+
+                return (
+                  <div
+                    key={task.id}
+                    className="group px-3.5 py-2.5 hover:bg-zinc-900/50 transition-colors"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                      <div
+                        className="min-w-0 flex-1 cursor-pointer"
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={expanded}
+                        onClick={() => setExpandedId(expanded ? null : task.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setExpandedId(expanded ? null : task.id);
+                          }
                         }}
                       >
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<MoreOutlined />}
-                          loading={moreBusy}
-                          aria-label="更多操作"
-                          className="text-zinc-400 hover:text-zinc-100"
-                        />
-                      </Dropdown>
-                    </div>
-                  </div>
-
-                  {expanded && (
-                    <div className="mt-2 space-y-2 border-t border-zinc-800/70 pt-2 text-xs text-zinc-400">
-                      {task.context ? (
-                        <div className="whitespace-pre-wrap leading-relaxed">
-                          {renderTextWithLinks(task.context)}
-                        </div>
-                      ) : (
-                        <div className="text-zinc-500">暂无补充上下文，可直接点「衍生/补充」继续完善</div>
-                      )}
-                      {derivedChildren.length > 0 && (
-                        <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 space-y-1">
-                          <div className="text-[11px] text-zinc-500">
-                            已衍生事项（{derivedChildren.length}）
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] text-zinc-600 group-hover:text-zinc-400 shrink-0 transition-colors">
+                            {expanded ? <DownOutlined /> : <RightOutlined />}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="text-sm text-zinc-200">{task.title}</span>
+                            {task.category !== 'action' && (
+                              <Tag
+                                color={CATEGORY_META[task.category].tagColor}
+                                className="!m-0 text-[11px]"
+                              >
+                                {CATEGORY_META[task.category].shortLabel}
+                              </Tag>
+                            )}
+                            {totalSteps > 0 && (
+                              <Tag
+                                color={doneSteps === totalSteps ? 'success' : 'default'}
+                                className="!m-0 text-[11px]"
+                              >
+                                步骤 {doneSteps}/{totalSteps}
+                              </Tag>
+                            )}
+                            {task.due_date && (
+                              <Tag
+                                color={overdue ? 'error' : isToday ? 'warning' : 'default'}
+                                className="!m-0 text-[11px]"
+                              >
+                                {overdue
+                                  ? `已逾期 ${task.due_date}`
+                                  : isToday
+                                    ? '今天到期'
+                                    : task.due_date}
+                              </Tag>
+                            )}
+                            {task.mention_count >= 2 && (
+                              <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
+                            )}
+                            {task.parent_task_id && (
+                              <Tag className="!m-0 text-[11px] text-zinc-400">
+                                衍生自 {task.parent_task_title ?? task.parent_task_id}
+                              </Tag>
+                            )}
+                            {derivedChildren.length > 0 && (
+                              <Tag color="cyan" className="!m-0 text-[11px]">
+                                已衍生 {derivedChildren.length}
+                              </Tag>
+                            )}
                           </div>
-                          {derivedChildren.map((child) => {
-                            const childLabel =
-                              child.status === 'active' && child.is_focus === 1
-                                ? { text: '今日焦点', color: 'green' }
-                                : child.status === 'active'
-                                  ? { text: '待办', color: 'default' }
-                                  : ARCHIVE_STATUS_LABEL[child.status];
-                            return (
-                              <div key={child.id} className="flex items-center gap-2 text-xs">
-                                <Tag color={childLabel.color} className="!m-0 text-[10px]">
-                                  {childLabel.text}
-                                </Tag>
-                                <span
-                                  className={
-                                    child.status === 'done' ||
-                                    child.status === 'dropped' ||
-                                    child.status === 'ignored'
-                                      ? 'text-zinc-500 line-through truncate'
-                                      : 'text-zinc-300 truncate'
-                                  }
-                                >
-                                  {child.title}
-                                </span>
-                              </div>
-                            );
-                          })}
                         </div>
-                      )}
-                      {task.source_log_content && (
-                        <div className="rounded bg-zinc-900/80 px-2.5 py-1.5 text-[11px] text-zinc-500 whitespace-pre-wrap">
-                          来源：{renderTextWithLinks(task.source_log_content)}
-                        </div>
-                      )}
-                      <div className="flex flex-wrap items-center gap-3">
+                        {!expanded && collapsedSummary && (
+                          <p
+                            className={`mt-0.5 pl-4 text-xs line-clamp-1 m-0 ${
+                              totalSteps > 0 && nextStep
+                                ? 'text-emerald-400/85'
+                                : 'text-zinc-500'
+                            }`}
+                          >
+                            {collapsedSummary}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 shrink-0 sm:opacity-80 sm:group-hover:opacity-100 transition-opacity">
                         {onFollowUp && (
                           <Button
                             size="small"
-                            type="link"
+                            type="text"
                             icon={<MessageOutlined />}
-                            className="!px-0 !text-xs text-emerald-400"
                             onClick={() => onFollowUp(task)}
+                            className="text-zinc-300 hover:text-emerald-300"
                           >
-                            继续衍生 / 补充
+                            衍生/补充
                           </Button>
                         )}
                         <Button
                           size="small"
-                          type="link"
-                          icon={<PushpinOutlined />}
-                          loading={busyKey === `${task.id}:focus`}
-                          className="!px-0 !text-xs text-zinc-400 hover:text-zinc-200"
-                          onClick={() => void run(task, 'focus')}
+                          type="text"
+                          icon={<CheckOutlined />}
+                          loading={busyKey === `${task.id}:complete`}
+                          onClick={() => void run(task, 'complete')}
+                          className="text-emerald-400 hover:text-emerald-300"
                         >
-                          置顶今日焦点
+                          完成
                         </Button>
+                        <Dropdown
+                          trigger={['click']}
+                          menu={{
+                            items: moreItems,
+                            onClick: ({ key, domEvent }) => {
+                              if (key === 'breakdown') {
+                                void handleBreakdownClick(task);
+                              } else if (key === 'copy_md') {
+                                const anchor =
+                                  domEvent.currentTarget instanceof HTMLElement
+                                    ? domEvent.currentTarget
+                                    : null;
+                                void copyToClipboard(
+                                  formatTaskMarkdown(task, derivedChildren),
+                                  anchor,
+                                ).then((ok) => onCopied?.(ok));
+                              } else {
+                                void run(task, key as TaskAction);
+                              }
+                            },
+                          }}
+                        >
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<MoreOutlined />}
+                            loading={moreBusy || isBreakingDown}
+                            aria-label="更多操作"
+                            className="text-zinc-400 hover:text-zinc-100"
+                          />
+                        </Dropdown>
                       </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          {hiddenActiveCount > 0 && (
-            <div className="flex justify-center">
-              <Button
-                size="small"
-                type="text"
-                onClick={() => setShowAllActive((value) => !value)}
-                className="text-xs text-zinc-400 hover:text-zinc-100"
-              >
-                {showAllActive ? '收起' : `展开全部（${activeTasks.length}）`}
-              </Button>
+
+                    {expanded && (
+                      <TaskDetailPanel
+                        task={task}
+                        derivedChildren={derivedChildren}
+                        isFocus={false}
+                        focusActionLoading={busyKey === `${task.id}:focus`}
+                        breakingDown={isBreakingDown}
+                        onAction={run}
+                        onFollowUp={onFollowUp}
+                        onToggleStep={onToggleStep}
+                        onPromoteStep={onPromoteStep}
+                        onBreakdown={onBreakdown ? handleBreakdownClick : undefined}
+                        onCopied={onCopied}
+                      />
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          )}
+            {hiddenActiveCount > 0 && (
+              <div className="flex justify-center">
+                <Button
+                  size="small"
+                  type="text"
+                  onClick={() => setShowAllActive((value) => !value)}
+                  className="text-xs text-zinc-400 hover:text-zinc-100"
+                >
+                  {showAllActive ? '收起' : `展开全部（${filteredActiveTasks.length}）`}
+                </Button>
+              </div>
+            )}
           </>
         )}
       </section>

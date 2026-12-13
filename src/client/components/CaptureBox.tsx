@@ -236,7 +236,7 @@ export function CaptureBox({
           autoFocus
           variant="borderless"
           autoSize={{ minRows: 2, maxRows: 6 }}
-          placeholder="想到什么就记下来，默认收入待办清单，可随时补充或衍生..."
+          placeholder="待办、想法、心得或资料链接都丢进来，AI 自动按任务拆解分析..."
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -249,8 +249,8 @@ export function CaptureBox({
         />
         <div className="mt-2 flex items-center justify-between gap-2 px-1">
           <span className="text-[11px] text-zinc-500">
-            <span className="hidden sm:inline">Ctrl / Cmd + Enter 发送 · 默认收进待办清单，无需填表单</span>
-            <span className="sm:hidden">默认收进待办清单 · 随时补充或衍生</span>
+            <span className="hidden sm:inline">Ctrl / Cmd + Enter 发送 · 自动归类与任务化拆解，无需填表单</span>
+            <span className="sm:hidden">自动归类与任务拆解 · 随取随用</span>
           </span>
           <Button
             type="primary"

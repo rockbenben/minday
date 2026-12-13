@@ -5,11 +5,19 @@ import type {
   RawLogItem,
   ReviewItem,
   ReviewType,
+  TaskCategory,
   TaskItem,
   TaskStatus,
 } from '../../shared/types.js';
 import { getSetting } from '../db.js';
+import { TASK_SELECT_SQL, hydrateTaskRow } from '../taskUtils.js';
 import { getTimeContext } from '../time.js';
+
+const CATEGORY_LABEL: Record<TaskCategory, string> = {
+  action: '行动与项目',
+  reference: '学习与资料',
+  idea: '想法与心得',
+};
 
 const REVIEW_LABEL: Record<ReviewType, string> = {
   morning: '晨间定调',
@@ -59,12 +67,23 @@ function renderMarkdownBackup(payload: {
     lines.push('- 暂无');
   } else {
     for (const t of openTasks) {
-      const meta: string[] = [STATUS_LABEL[t.status] ?? t.status];
+      const meta: string[] = [
+        STATUS_LABEL[t.status] ?? t.status,
+        CATEGORY_LABEL[t.category] ?? t.category,
+      ];
       if (t.is_focus) meta.push('今日焦点');
       if (t.parent_task_id) meta.push(`衍生自 ${t.parent_task_title ?? t.parent_task_id}`);
       if (t.due_date) meta.push(`截止 ${t.due_date}`);
       if (t.snooze_until) meta.push(`延后至 ${t.snooze_until}`);
       lines.push(`- [${t.id}] **${t.title}**（${meta.join(' · ')}）`);
+      if (t.analysis.trim()) {
+        lines.push(`  - AI 切入分析：${t.analysis.trim().replace(/\r?\n/g, ' ')}`);
+      }
+      if (t.steps.length > 0) {
+        for (const step of t.steps) {
+          lines.push(`  - [${step.done ? 'x' : ' '}] ${step.title}`);
+        }
+      }
       if (t.context.trim()) {
         lines.push(`  - 上下文：${t.context.trim().replace(/\r?\n/g, ' ')}`);
       }
@@ -138,18 +157,13 @@ export function createExportRoutes(db: DatabaseSync, tz?: string): Hono {
     const dailyBrief = getSetting(db, 'daily_brief') ?? '';
     const dailyBriefAt = getSetting(db, 'daily_brief_at') || null;
 
-    const tasks = db
+    const taskRows = db
       .prepare(
-        `SELECT t.id, t.title, t.context, t.status, t.due_date, t.snooze_until,
-                t.mention_count, t.is_focus, t.zombie_reason, t.parent_task_id,
-                p.title AS parent_task_title, t.source_log_id,
-                l.content AS source_log_content, t.created_at, t.updated_at
-         FROM tasks t
-         LEFT JOIN raw_logs l ON l.id = t.source_log_id
-         LEFT JOIN tasks p ON p.id = t.parent_task_id
+        `${TASK_SELECT_SQL}
          ORDER BY t.status ASC, t.updated_at DESC`,
       )
-      .all() as unknown as TaskItem[];
+      .all() as Array<Record<string, unknown>>;
+    const tasks = taskRows.map(hydrateTaskRow);
 
     const memories = db
       .prepare(
@@ -181,7 +195,7 @@ export function createExportRoutes(db: DatabaseSync, tz?: string): Hono {
       today: timeCtx.date,
       daily_brief: dailyBrief,
       daily_brief_at: dailyBriefAt,
-      tasks: tasks.map((t) => ({ ...t })),
+      tasks,
       memories: memories.map((m) => ({ ...m })),
       reviews: reviews.map((r) => ({ ...r })),
       raw_logs: rawLogs.map((l) => ({ ...l })),
