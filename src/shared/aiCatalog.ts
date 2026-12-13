@@ -239,6 +239,10 @@ export function findCatalogProviderByUrl(url: string, protocol?: AiProtocol): Ca
   return undefined;
 }
 
+export function sessionHeaderFor(url: string, protocol?: AiProtocol): string | undefined {
+  return findCatalogProviderByUrl(url, protocol)?.sessionHeader;
+}
+
 export function endpointResourcesFor(
   url: string,
   protocol?: AiProtocol,

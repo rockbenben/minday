@@ -1,4 +1,5 @@
-import { isLoopbackUrl, reconcileThinking, resolveThinkingSpec } from '../../shared/aiCatalog.js';
+import { randomUUID } from 'node:crypto';
+import { isLoopbackUrl, reconcileThinking, resolveThinkingSpec, sessionHeaderFor } from '../../shared/aiCatalog.js';
 import type { AiEndpoint } from '../../shared/types.js';
 import { configProblem } from './settings.js';
 
@@ -116,6 +117,7 @@ export interface CallLlmOptions {
   maxTokens?: number;
   signal?: AbortSignal;
   inDocker?: boolean;
+  sessionId?: string;
 }
 
 export async function callLlm(
@@ -178,6 +180,12 @@ export async function callLlm(
         messages,
         stream: false,
       };
+    }
+
+    const sessionHeader = sessionHeaderFor(endpoint.baseUrl, endpoint.protocol);
+    if (sessionHeader) {
+      headers[sessionHeader] = opts.sessionId?.trim() || randomUUID();
+      headers['user-agent'] = 'minday/1.0';
     }
 
     let res: Response;

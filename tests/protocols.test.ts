@@ -81,3 +81,48 @@ describe('Anthropic thinking max_tokens handling', () => {
     expect(body.max_tokens).toBe(16384);
   });
 });
+
+describe('OpenCode Go sessionHeader handling', () => {
+  it('sends x-opencode-session and user-agent for callLlm and testAiConnection, and omits for other providers', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: '好' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const goEndpoint: AiEndpoint = {
+      protocol: 'openai',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      apiKey: 'sk-go-test',
+      model: 'mimo-v2.6-flash',
+    };
+
+    await callLlm(goEndpoint, [{ role: 'user', content: 'hi' }], {
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    await testAiConnection(
+      { ...goEndpoint, baseUrl: 'https://opencode.ai/zen/go/v1/chat/completions' },
+      { fetchFn: fetchMock as unknown as typeof fetch },
+    );
+    await callLlm(goEndpoint, [{ role: 'user', content: 'hi' }], {
+      fetchFn: fetchMock as unknown as typeof fetch,
+      sessionId: 'sess-explicit-1',
+    });
+    await callLlm(
+      { ...goEndpoint, baseUrl: 'https://opencode.ai/zen/v1' },
+      [{ role: 'user', content: 'hi' }],
+      { fetchFn: fetchMock as unknown as typeof fetch },
+    );
+
+    const headersAt = (i: number) =>
+      (fetchMock.mock.calls[i] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+
+    expect(headersAt(0)['x-opencode-session']).toBeTruthy();
+    expect(headersAt(0)['user-agent']).toBe('minday/1.0');
+    expect(headersAt(1)['x-opencode-session']).toBeTruthy();
+    expect(headersAt(1)['user-agent']).toBe('minday/1.0');
+    expect(headersAt(0)['x-opencode-session']).not.toBe(headersAt(1)['x-opencode-session']);
+    expect(headersAt(2)['x-opencode-session']).toBe('sess-explicit-1');
+    expect(headersAt(3)['x-opencode-session']).toBeUndefined();
+  });
+});
