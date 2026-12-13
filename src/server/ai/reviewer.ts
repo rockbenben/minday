@@ -121,12 +121,12 @@ export async function runReview(
     userPrompt += `\n当前今日焦点未完成任务：${JSON.stringify(focusTasks)}\n今日已完成任务：${JSON.stringify(todayDone)}\n今日原始记录：${JSON.stringify(todayLogs)}`;
   } else {
     const stale5d = addDaysToDateStr(timeCtx.date, -5);
-    const stale10d = addDaysToDateStr(timeCtx.date, -10);
     const zombieCandidates = activeTasks.filter((t) => {
       if (t.is_focus === 1) return false;
       const updatedDay = t.updated_at.slice(0, 10);
-      const createdDay = t.created_at.slice(0, 10);
-      return (t.mention_count >= 2 && updatedDay <= stale5d) || createdDay <= stale10d;
+      const isOverdue = Boolean(t.due_date && t.due_date < timeCtx.date);
+      const isStalledRepeated = t.mention_count >= 2 && updatedDay <= stale5d;
+      return isOverdue || isStalledRepeated;
     });
     userPrompt += `\n长期滞留候选任务：${JSON.stringify(zombieCandidates)}\n有效个人记忆：${JSON.stringify(memories)}`;
   }

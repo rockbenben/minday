@@ -6,15 +6,18 @@ import {
   CloseOutlined,
   MessageOutlined,
   MoreOutlined,
+  RollbackOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import type { TaskAction, TaskItem } from '../../shared/types.js';
+import { renderTextWithLinks } from '../utils/renderTextWithLinks.js';
 
 interface FocusSectionProps {
   today: string;
   dailyBrief: string;
   dailyBriefAt: string | null;
   tasks: TaskItem[];
+  childrenByParentId?: Map<string, TaskItem[]>;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onFollowUp?: (task: TaskItem) => void;
 }
@@ -38,6 +41,7 @@ export function FocusSection({
   dailyBrief,
   dailyBriefAt,
   tasks,
+  childrenByParentId,
   onAction,
   onFollowUp,
 }: FocusSectionProps) {
@@ -88,9 +92,14 @@ export function FocusSection({
       <div className="grid grid-cols-1 gap-2.5">
         {tasks.map((task) => {
           const expanded = expandedId === task.id;
-          const hasDetails = Boolean(task.context || task.source_log_content);
+          const derivedChildren = childrenByParentId?.get(task.id) ?? [];
+          const hasDetails = Boolean(
+            task.context || task.source_log_content || derivedChildren.length > 0,
+          );
           const moreBusy =
-            busyKey === `${task.id}:drop` || busyKey === `${task.id}:ignore`;
+            busyKey === `${task.id}:unfocus` ||
+            busyKey === `${task.id}:drop` ||
+            busyKey === `${task.id}:ignore`;
           return (
             <div
               key={task.id}
@@ -124,6 +133,16 @@ export function FocusSection({
                     {task.mention_count >= 2 && (
                       <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
                     )}
+                    {task.parent_task_id && (
+                      <Tag className="!m-0 text-[11px] text-zinc-400">
+                        衍生自 {task.parent_task_title ?? task.parent_task_id}
+                      </Tag>
+                    )}
+                    {derivedChildren.length > 0 && (
+                      <Tag color="cyan" className="!m-0 text-[11px]">
+                        已衍生 {derivedChildren.length}
+                      </Tag>
+                    )}
                   </div>
                   {task.context && (
                     <p
@@ -131,12 +150,24 @@ export function FocusSection({
                         expanded ? '' : 'line-clamp-1'
                       }`}
                     >
-                      {task.context}
+                      {expanded ? renderTextWithLinks(task.context) : task.context}
                     </p>
                   )}
+                  {expanded && derivedChildren.length > 0 && (
+                    <div className="mt-2 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 space-y-1">
+                      <div className="text-[11px] text-zinc-500">
+                        已衍生事项（{derivedChildren.length}）
+                      </div>
+                      {derivedChildren.map((child) => (
+                        <div key={child.id} className="text-xs text-zinc-300 truncate">
+                          · {child.title}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {expanded && task.source_log_content && (
-                    <div className="mt-2 rounded-lg bg-zinc-900/70 px-2.5 py-1.5 text-[11px] text-zinc-500">
-                      来源记录：{task.source_log_content}
+                    <div className="mt-2 rounded-lg bg-zinc-900/70 px-2.5 py-1.5 text-[11px] text-zinc-500 whitespace-pre-wrap">
+                      来源记录：{renderTextWithLinks(task.source_log_content)}
                     </div>
                   )}
                 </div>
@@ -161,7 +192,7 @@ export function FocusSection({
                     推迟3天
                   </Button>
                   {onFollowUp && (
-                    <Tooltip title="在顶部输入框补充进度、改期或拆解">
+                    <Tooltip title="在顶部输入框补充进度、改期或衍生子事项">
                       <Button
                         size="small"
                         type="text"
@@ -169,7 +200,7 @@ export function FocusSection({
                         onClick={() => onFollowUp(task)}
                         className="text-zinc-400 hover:text-zinc-100"
                       >
-                        补充
+                        衍生/补充
                       </Button>
                     </Tooltip>
                   )}
@@ -177,6 +208,12 @@ export function FocusSection({
                     trigger={['click']}
                     menu={{
                       items: [
+                        {
+                          key: 'unfocus',
+                          icon: <RollbackOutlined />,
+                          label: '移出今日焦点',
+                          disabled: moreBusy,
+                        },
                         {
                           key: 'drop',
                           icon: <CloseOutlined />,

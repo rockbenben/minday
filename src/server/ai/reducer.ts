@@ -34,11 +34,13 @@ interface PendingLogRow {
 interface TaskContextRow {
   id: string;
   title: string;
+  context: string;
   status: string;
   due_date: string | null;
   snooze_until: string | null;
   mention_count: number;
   is_focus: number;
+  parent_task_id: string | null;
 }
 
 interface RecentClosedTaskRow {
@@ -103,12 +105,28 @@ export async function runReducerBatch(
 
   const openTasks = db
     .prepare(
-      `SELECT id, title, status, due_date, snooze_until, mention_count, is_focus
+      `SELECT id, title, context, status, due_date, snooze_until, mention_count, is_focus, parent_task_id
        FROM tasks
        WHERE status IN ('active', 'snoozed')
        ORDER BY is_focus DESC, updated_at DESC`,
     )
     .all() as unknown as TaskContextRow[];
+
+  const openTaskPayload = openTasks.map((t) => {
+    const trimmed = t.context.trim();
+    const preview = trimmed.length > 240 ? `${trimmed.slice(0, 240)}…` : trimmed;
+    return {
+      id: t.id,
+      title: t.title,
+      ...(preview ? { context: preview } : {}),
+      status: t.status,
+      due_date: t.due_date,
+      snooze_until: t.snooze_until,
+      mention_count: t.mention_count,
+      is_focus: t.is_focus,
+      ...(t.parent_task_id ? { parent_task_id: t.parent_task_id } : {}),
+    };
+  });
 
   const cutoffMs = Date.now() - 48 * 3600_000;
   const recentClosedRaw = db
@@ -143,7 +161,7 @@ export async function runReducerBatch(
 
   const userPayload = [
     timeCtx.promptLine,
-    `当前活跃与已延后任务：${JSON.stringify(openTasks)}`,
+    `当前活跃与已延后任务：${JSON.stringify(openTaskPayload)}`,
     `最近48小时刚完成/放弃的任务（仅用于识别重复或重开）：${JSON.stringify(recentClosed)}`,
     `当前有效个人记忆（memory_notes）：${JSON.stringify(memories)}`,
     `本批次待处理日志（每条带自身记录日期锚点）：${JSON.stringify(
@@ -303,6 +321,7 @@ export function applyReducerResult(
       `INSERT INTO raw_logs (content, source, process_status, ai_summary, error_detail, created_at)
        VALUES (?, 'agent', 'processed', NULL, NULL, ?)`,
     );
+    const findParentStmt = db.prepare('SELECT id FROM tasks WHERE id = ?');
 
     for (let opIndex = 0; opIndex < result.ops.length; opIndex++) {
       const op = result.ops[opIndex]!;
@@ -331,23 +350,34 @@ export function applyReducerResult(
 
       if (op.op === 'create') {
         const sourceLogId = materializeSourceLogId();
+        let validParentId: string | null = null;
+        if (op.parent_task_id) {
+          if (findParentStmt.get(op.parent_task_id)) {
+            validParentId = op.parent_task_id;
+          } else {
+            const msg = `跳过不存在的 parent_task_id=${op.parent_task_id}`;
+            console.warn(`[reducer] ${msg}`);
+            warnings.push(msg);
+          }
+        }
         const id = allocateTaskId(db);
         db.prepare(
           `INSERT INTO tasks (
             id, title, context, status, due_date, snooze_until,
-            mention_count, is_focus, zombie_reason, source_log_id,
+            mention_count, is_focus, zombie_reason, parent_task_id, source_log_id,
             created_at, updated_at
-          ) VALUES (?, ?, ?, 'active', ?, NULL, 1, 0, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, 'active', ?, NULL, 1, 0, NULL, ?, ?, ?, ?)`,
         ).run(
           id,
           op.title,
           op.context ?? '',
           op.due_date ?? null,
+          validParentId,
           sourceLogId,
           nowIso,
           nowIso,
         );
-        addSummary(sourceLogId, `新建：${op.title}`);
+        addSummary(sourceLogId, validParentId ? `衍生：${op.title}` : `新建：${op.title}`);
         createdTasks.push({ op_index: opIndex, id, title: op.title });
         if (op.is_focus === true) {
           createdFocusIds.push(id);
@@ -409,7 +439,7 @@ export function applyReducerResult(
       // 操作现有任务：update / complete / drop / snooze
       const existing = db
         .prepare(
-          'SELECT id, title, context, status, due_date, snooze_until, mention_count, zombie_reason FROM tasks WHERE id = ?',
+          'SELECT id, title, context, status, due_date, snooze_until, mention_count, zombie_reason, parent_task_id FROM tasks WHERE id = ?',
         )
         .get(op.task_id) as
         | {
@@ -421,6 +451,7 @@ export function applyReducerResult(
             snooze_until: string | null;
             mention_count: number;
             zombie_reason: string | null;
+            parent_task_id: string | null;
           }
         | undefined;
 
@@ -449,6 +480,22 @@ export function applyReducerResult(
           'zombie_reason' in op && op.zombie_reason
             ? op.zombie_reason.trim() || null
             : null;
+        let nextParentId = existing.parent_task_id;
+        if (op.parent_task_id !== undefined) {
+          if (op.parent_task_id === null) {
+            nextParentId = null;
+          } else if (op.parent_task_id === existing.id) {
+            const msg = `跳过自引用 parent_task_id=${op.parent_task_id}`;
+            console.warn(`[reducer] ${msg}`);
+            warnings.push(msg);
+          } else if (findParentStmt.get(op.parent_task_id)) {
+            nextParentId = op.parent_task_id;
+          } else {
+            const msg = `跳过不存在的 parent_task_id=${op.parent_task_id}`;
+            console.warn(`[reducer] ${msg}`);
+            warnings.push(msg);
+          }
+        }
 
         db.prepare(
           `UPDATE tasks
@@ -459,6 +506,7 @@ export function applyReducerResult(
                snooze_until = ?,
                mention_count = ?,
                zombie_reason = ?,
+               parent_task_id = ?,
                updated_at = ?
            WHERE id = ?`,
         ).run(
@@ -469,6 +517,7 @@ export function applyReducerResult(
           nextSnooze,
           nextMention,
           nextZombieReason,
+          nextParentId,
           nowIso,
           existing.id,
         );

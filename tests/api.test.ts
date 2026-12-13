@@ -1073,4 +1073,67 @@ describe('REST API integration', () => {
 
     db.close();
   });
+
+  it('supports focus/unfocus quick actions with 3-focus cap and exposes parent_task_title on dashboard', async () => {
+    const { db, app } = createTestContext();
+    const loginRes = await app.request('http://127.0.0.1:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'secret-password' }),
+    });
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    db.prepare(
+      `INSERT INTO tasks (id, title, context, status, is_focus, parent_task_id, created_at, updated_at)
+       VALUES
+         ('t_201', '母项：AIE 2026 心得', '核心要点', 'active', 1, NULL, '2026-12-13T09:00:00+08:00', '2026-12-13T09:00:00+08:00'),
+         ('t_202', '焦点二', '', 'active', 1, NULL, '2026-12-13T09:01:00+08:00', '2026-12-13T09:01:00+08:00'),
+         ('t_203', '焦点三', '', 'active', 1, NULL, '2026-12-13T09:02:00+08:00', '2026-12-13T09:02:00+08:00'),
+         ('t_204', '加入 waytoagi 社群', '', 'active', 0, 't_201', '2026-12-13T09:03:00+08:00', '2026-12-13T09:03:00+08:00')`,
+    ).run();
+
+    // Pinning a 4th task enforces the 3-focus cap without dropping any task from active_tasks/focus_tasks
+    const focusRes = await app.request('http://127.0.0.1:3000/api/tasks/t_204/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'focus' }),
+    });
+    expect(focusRes.status).toBe(200);
+    const focusJson = (await focusRes.json()) as {
+      task: { is_focus: number; parent_task_id: string | null; parent_task_title: string | null };
+    };
+    expect(focusJson.task.is_focus).toBe(1);
+    expect(focusJson.task.parent_task_id).toBe('t_201');
+    expect(focusJson.task.parent_task_title).toBe('母项：AIE 2026 心得');
+
+    const dash1 = (await (
+      await app.request('http://127.0.0.1:3000/api/dashboard', { headers: { cookie } })
+    ).json()) as {
+      focus_tasks: Array<{ id: string; parent_task_title: string | null }>;
+      active_tasks: Array<{ id: string }>;
+    };
+    expect(dash1.focus_tasks).toHaveLength(3);
+    expect(dash1.focus_tasks.some((t) => t.id === 't_204')).toBe(true);
+    expect(dash1.active_tasks.some((t) => t.id === 't_201')).toBe(true);
+
+    const unfocusRes = await app.request('http://127.0.0.1:3000/api/tasks/t_204/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ action: 'unfocus' }),
+    });
+    expect(unfocusRes.status).toBe(200);
+
+    const dash2 = (await (
+      await app.request('http://127.0.0.1:3000/api/dashboard', { headers: { cookie } })
+    ).json()) as {
+      focus_tasks: Array<{ id: string }>;
+      active_tasks: Array<{ id: string; parent_task_id: string | null; parent_task_title: string | null }>;
+    };
+    expect(dash2.focus_tasks.some((t) => t.id === 't_204')).toBe(false);
+    const childOnBacklog = dash2.active_tasks.find((t) => t.id === 't_204');
+    expect(childOnBacklog?.parent_task_id).toBe('t_201');
+    expect(childOnBacklog?.parent_task_title).toBe('母项：AIE 2026 心得');
+
+    db.close();
+  });
 });

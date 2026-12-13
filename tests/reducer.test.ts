@@ -263,6 +263,58 @@ describe('Patch Ops reducer', () => {
       .all() as Array<{ id: string }>;
     expect(focusAfterReset.map((r) => r.id)).toEqual(['t_106']);
 
+    // Derivation via parent_task_id, invalid parent warning, and self-referential update guard
+    const id6 = Number(insertLog.run('从 t_102 拆出商店页面准备').lastInsertRowid);
+    const id7 = Number(insertLog.run('无效父任务与自引用测试').lastInsertRowid);
+    const res4 = await runReducerBatch(db, {
+      tz: 'Asia/Shanghai',
+      llmCaller: async () =>
+        JSON.stringify({
+          ops: [
+            {
+              op: 'create',
+              title: '准备 Steam 商店页截图',
+              parent_task_id: 't_102',
+              source_log_id: id6,
+            },
+            {
+              op: 'create',
+              title: '无效父任务回退为顶级待办',
+              parent_task_id: 't_missing_parent',
+              source_log_id: id7,
+            },
+            {
+              op: 'update',
+              task_id: 't_102',
+              context_append: '补充一条笔记',
+              parent_task_id: 't_102',
+              source_log_id: id7,
+            },
+          ],
+        }),
+    });
+    expect(res4.processed).toBe(2);
+
+    const derivedTask = db
+      .prepare('SELECT parent_task_id FROM tasks WHERE id = ?')
+      .get('t_107') as { parent_task_id: string | null };
+    expect(derivedTask.parent_task_id).toBe('t_102');
+
+    const derivedLog = db
+      .prepare('SELECT ai_summary FROM raw_logs WHERE id = ?')
+      .get(id6) as { ai_summary: string };
+    expect(derivedLog.ai_summary).toBe('衍生：准备 Steam 商店页截图');
+
+    const orphanTask = db
+      .prepare('SELECT parent_task_id FROM tasks WHERE id = ?')
+      .get('t_108') as { parent_task_id: string | null };
+    expect(orphanTask.parent_task_id).toBeNull();
+
+    const selfGuardTask = db
+      .prepare('SELECT parent_task_id FROM tasks WHERE id = ?')
+      .get('t_102') as { parent_task_id: string | null };
+    expect(selfGuardTask.parent_task_id).toBeNull();
+
     db.close();
   });
 });

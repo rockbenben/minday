@@ -84,6 +84,12 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
         ON agent_jobs(status, job_type, created_at);
     `);
   },
+  (db) => {
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id);
+    `);
+  },
 ];
 
 function migrate(db: DatabaseSync): void {

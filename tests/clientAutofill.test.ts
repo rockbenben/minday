@@ -12,6 +12,7 @@ import { ScheduleSettingsSection } from '../src/client/components/ScheduleSettin
 import { SecretInput } from '../src/client/components/SecretInput.js';
 import { TaskList } from '../src/client/components/TaskList.js';
 import { ZombieSection } from '../src/client/components/ZombieSection.js';
+import { renderTextWithLinks } from '../src/client/utils/renderTextWithLinks.js';
 import type { AiConfigStore, SyncState, TaskItem } from '../src/shared/types.js';
 
 const CLIENT_DIR = path.resolve(process.cwd(), 'src/client');
@@ -200,6 +201,8 @@ describe('client autofill protection', () => {
       mention_count: 1,
       is_focus: 1,
       zombie_reason: '已经放了十天没动',
+      parent_task_id: null,
+      parent_task_title: null,
       source_log_id: 1,
       source_log_content: null,
       created_at: '2026-12-01T09:00:00+08:00',
@@ -288,6 +291,8 @@ describe('client autofill protection', () => {
       mention_count: 1,
       is_focus: 0,
       zombie_reason: null,
+      parent_task_id: null,
+      parent_task_title: null,
       source_log_id: 1,
       source_log_content: null,
       created_at: '2026-12-12T09:00:00+08:00',
@@ -315,19 +320,58 @@ describe('client autofill protection', () => {
     expect(html).toContain('准备做 · 暂未排入今日焦点');
     expect(html).not.toContain('其余活跃事项');
 
+    const childTask: TaskItem = {
+      ...baseTask,
+      id: 't_child_1',
+      title: '加入 waytoagi 社群',
+      context: '详见 https://waytoagi.com',
+      due_date: null,
+      parent_task_id: 't_due_1',
+      parent_task_title: '今天要提交周报',
+    };
+    const childrenMap = new Map<string, TaskItem[]>([['t_due_1', [childTask]]]);
+
     const withFocusHtml = renderToStaticMarkup(
       React.createElement(TaskList, {
         today: '2026-12-13',
-        activeTasks: [baseTask],
+        activeTasks: [baseTask, childTask],
         snoozedTasks: [],
         archivedTasks: [],
+        childrenByParentId: childrenMap,
         hasFocusTasks: true,
         hasAnyTasks: true,
         onAction: async () => undefined,
+        onFollowUp: () => undefined,
       }),
     );
     expect(withFocusHtml).toContain('其余待办');
     expect(withFocusHtml).toContain('未排入今日焦点');
+    expect(withFocusHtml).toContain('衍生/补充');
+    expect(withFocusHtml).toContain('衍生自 今天要提交周报');
+    expect(withFocusHtml).toContain('已衍生 1');
+
+    const focusWithParentHtml = renderToStaticMarkup(
+      React.createElement(FocusSection, {
+        today: '2026-12-13',
+        dailyBrief: '今天优先推进关键项。',
+        dailyBriefAt: '2026-12-13T09:00:00+08:00',
+        tasks: [childTask],
+        childrenByParentId: childrenMap,
+        onAction: async () => undefined,
+      }),
+    );
+    expect(focusWithParentHtml).toContain('衍生自 今天要提交周报');
+
+    const linkHtml = renderToStaticMarkup(
+      React.createElement(
+        'div',
+        null,
+        renderTextWithLinks('学习课程 https://cloud.tencent.com/edu/learning/course-4742，有空看'),
+      ),
+    );
+    expect(linkHtml).toContain('href="https://cloud.tencent.com/edu/learning/course-4742"');
+    expect(linkHtml).toContain('</a>，有空看');
+    expect(linkHtml).toContain('target="_blank"');
 
     const emptyFocusBriefHtml = renderToStaticMarkup(
       React.createElement(FocusSection, {

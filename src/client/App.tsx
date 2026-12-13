@@ -20,6 +20,8 @@ const ACTION_LABEL: Record<TaskAction, string> = {
   drop: '已放弃',
   ignore: '已标为误识别',
   restore: '已恢复活跃',
+  focus: '已置顶今日焦点',
+  unfocus: '已移出今日焦点',
 };
 
 function Workbench() {
@@ -31,9 +33,12 @@ function Workbench() {
   const [capturePrefill, setCapturePrefill] = useState<{ text: string; seq: number } | null>(
     null,
   );
-  const [undoItem, setUndoItem] = useState<{ taskId: string; title: string; label: string } | null>(
-    null,
-  );
+  const [undoItem, setUndoItem] = useState<{
+    taskId: string;
+    title: string;
+    label: string;
+    undoAction: TaskAction;
+  } | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefillSeqRef = useRef(0);
   const [msgApi, contextHolder] = message.useMessage();
@@ -186,10 +191,13 @@ function Workbench() {
       await fetchDashboard();
       if (action !== 'restore') {
         if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+        const undoAction: TaskAction =
+          action === 'focus' ? 'unfocus' : action === 'unfocus' ? 'focus' : 'restore';
         setUndoItem({
           taskId: task.id,
           title: task.title,
           label: ACTION_LABEL[action],
+          undoAction,
         });
         undoTimerRef.current = setTimeout(() => setUndoItem(null), 5000);
       } else {
@@ -273,6 +281,23 @@ function Workbench() {
         dashboard.archived_tasks.length > 0),
   );
 
+  const childrenByParentId = new Map<string, TaskItem[]>();
+  if (dashboard) {
+    const allTasks = [
+      ...dashboard.focus_tasks,
+      ...dashboard.zombie_tasks,
+      ...dashboard.active_tasks,
+      ...dashboard.snoozed_tasks,
+      ...dashboard.archived_tasks,
+    ];
+    for (const item of allTasks) {
+      if (!item.parent_task_id) continue;
+      const list = childrenByParentId.get(item.parent_task_id) ?? [];
+      list.push(item);
+      childrenByParentId.set(item.parent_task_id, list);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100">
       {contextHolder}
@@ -301,6 +326,7 @@ function Workbench() {
               dailyBrief={dashboard.daily_brief}
               dailyBriefAt={dashboard.daily_brief_at}
               tasks={dashboard.focus_tasks}
+              childrenByParentId={childrenByParentId}
               onAction={handleTaskAction}
               onFollowUp={handleFollowUpTask}
             />
@@ -316,6 +342,7 @@ function Workbench() {
               activeTasks={dashboard.active_tasks}
               snoozedTasks={dashboard.snoozed_tasks}
               archivedTasks={dashboard.archived_tasks}
+              childrenByParentId={childrenByParentId}
               hasFocusTasks={dashboard.focus_tasks.length > 0}
               hasAnyTasks={hasAnyTasks}
               syncState={syncState}
@@ -342,7 +369,7 @@ function Workbench() {
               const target = undoItem;
               setUndoItem(null);
               void api
-                .taskAction(target.taskId, 'restore')
+                .taskAction(target.taskId, target.undoAction)
                 .then(fetchDashboard)
                 .catch((err) => {
                   msgApi.error(`撤销失败：${(err as Error).message}`);

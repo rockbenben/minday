@@ -35,7 +35,7 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
         <h2 className="text-xs font-medium uppercase tracking-wider text-amber-400/90 m-0">
           长期滞留打捞
         </h2>
-        <span className="text-[11px] text-zinc-500">也可以直接在顶部输入框告诉我如何拆解</span>
+        <span className="text-[11px] text-zinc-500">已逾期或反复提及未推进，可直接拆解、推迟或放弃</span>
       </div>
 
       <div className="space-y-2">

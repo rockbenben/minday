@@ -18,12 +18,15 @@ const TASK_SELECT = `
     t.mention_count,
     t.is_focus,
     t.zombie_reason,
+    t.parent_task_id,
+    p.title AS parent_task_title,
     t.source_log_id,
     l.content AS source_log_content,
     t.created_at,
     t.updated_at
   FROM tasks t
   LEFT JOIN raw_logs l ON l.id = t.source_log_id
+  LEFT JOIN tasks p ON p.id = t.parent_task_id
 `;
 
 export function buildDashboardData(

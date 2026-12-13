@@ -7,19 +7,21 @@ import {
   DownOutlined,
   MessageOutlined,
   MoreOutlined,
+  PushpinOutlined,
   RightOutlined,
   RollbackOutlined,
   SettingOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import type { SyncState, TaskAction, TaskItem, TaskStatus } from '../../shared/types.js';
+import { renderTextWithLinks } from '../utils/renderTextWithLinks.js';
 
 const ACTIVE_PREVIEW_LIMIT = 10;
 
 const ONBOARDING_EXAMPLES = [
   '明天下午三点给客户发报价单',
-  '最近两周晚上在备考，周末尽量少排杂事',
-  '今天忙了一整天有点累，晚点早点睡',
+  'steam 游戏发布准备',
+  '学习 FDE 认证课程，后面有空慢慢看',
 ];
 
 interface TaskListProps {
@@ -27,6 +29,7 @@ interface TaskListProps {
   activeTasks: TaskItem[];
   snoozedTasks: TaskItem[];
   archivedTasks: TaskItem[];
+  childrenByParentId?: Map<string, TaskItem[]>;
   hasFocusTasks: boolean;
   hasAnyTasks: boolean;
   syncState?: SyncState;
@@ -49,6 +52,7 @@ export function TaskList({
   activeTasks,
   snoozedTasks,
   archivedTasks,
+  childrenByParentId,
   hasFocusTasks,
   hasAnyTasks,
   syncState,
@@ -125,10 +129,10 @@ export function TaskList({
               <div className="rounded-xl border border-dashed border-zinc-800 bg-[#141417]/60 px-5 py-5 space-y-3">
                 <div className="text-center space-y-1">
                   <div className="text-sm font-medium text-zinc-200">
-                    随便记点什么，AI 会帮你分清待办与碎碎念
+                    随便记点什么，默认收进待办清单，随时在此基础上衍生
                   </div>
                   <div className="text-xs text-zinc-500">
-                    不用填表单、不用选日期；点下面任意一句填入输入框试试：
+                    不用填表单、不用选分类；有明确期限或急事时再浮入今日焦点
                   </div>
                 </div>
                 <div className="flex flex-wrap justify-center gap-2">
@@ -170,18 +174,25 @@ export function TaskList({
               const expanded = expandedId === task.id;
               const overdue = Boolean(task.due_date && task.due_date < today);
               const isToday = Boolean(task.due_date && task.due_date === today);
+              const derivedChildren = childrenByParentId?.get(task.id) ?? [];
               const moreBusy =
-                busyKey === `${task.id}:drop` || busyKey === `${task.id}:ignore`;
+                busyKey === `${task.id}:focus` ||
+                busyKey === `${task.id}:snooze_3d` ||
+                busyKey === `${task.id}:drop` ||
+                busyKey === `${task.id}:ignore`;
               const moreItems: MenuProps['items'] = [
-                ...(onFollowUp
-                  ? [
-                      {
-                        key: 'followup',
-                        icon: <MessageOutlined />,
-                        label: '补充进度 / 改期',
-                      },
-                    ]
-                  : []),
+                {
+                  key: 'focus',
+                  icon: <PushpinOutlined />,
+                  label: '置顶今日焦点',
+                  disabled: moreBusy,
+                },
+                {
+                  key: 'snooze_3d',
+                  icon: <ClockCircleOutlined />,
+                  label: '推迟 3 天',
+                  disabled: moreBusy,
+                },
                 {
                   key: 'drop',
                   icon: <CloseOutlined />,
@@ -200,9 +211,9 @@ export function TaskList({
                   key={task.id}
                   className="group px-3.5 py-2.5 hover:bg-zinc-900/50 transition-colors"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
                     <div
-                      className="min-w-0 flex-1 cursor-pointer flex items-center gap-2"
+                      className="min-w-0 flex-1 cursor-pointer"
                       role="button"
                       tabIndex={0}
                       aria-expanded={expanded}
@@ -214,30 +225,58 @@ export function TaskList({
                         }
                       }}
                     >
-                      <span className="text-[10px] text-zinc-600 group-hover:text-zinc-400 shrink-0 transition-colors">
-                        {expanded ? <DownOutlined /> : <RightOutlined />}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="text-sm text-zinc-200">{task.title}</span>
-                        {task.due_date && (
-                          <Tag
-                            color={overdue ? 'error' : isToday ? 'warning' : 'default'}
-                            className="!m-0 text-[11px]"
-                          >
-                            {overdue
-                              ? `已逾期 ${task.due_date}`
-                              : isToday
-                                ? '今天到期'
-                                : task.due_date}
-                          </Tag>
-                        )}
-                        {task.mention_count >= 2 && (
-                          <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
-                        )}
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-zinc-600 group-hover:text-zinc-400 shrink-0 transition-colors">
+                          {expanded ? <DownOutlined /> : <RightOutlined />}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="text-sm text-zinc-200">{task.title}</span>
+                          {task.due_date && (
+                            <Tag
+                              color={overdue ? 'error' : isToday ? 'warning' : 'default'}
+                              className="!m-0 text-[11px]"
+                            >
+                              {overdue
+                                ? `已逾期 ${task.due_date}`
+                                : isToday
+                                  ? '今天到期'
+                                  : task.due_date}
+                            </Tag>
+                          )}
+                          {task.mention_count >= 2 && (
+                            <Tag className="!m-0 text-[11px]">提及 {task.mention_count} 次</Tag>
+                          )}
+                          {task.parent_task_id && (
+                            <Tag className="!m-0 text-[11px] text-zinc-400">
+                              衍生自 {task.parent_task_title ?? task.parent_task_id}
+                            </Tag>
+                          )}
+                          {derivedChildren.length > 0 && (
+                            <Tag color="cyan" className="!m-0 text-[11px]">
+                              已衍生 {derivedChildren.length}
+                            </Tag>
+                          )}
+                        </div>
                       </div>
+                      {!expanded && task.context.trim() && (
+                        <p className="mt-0.5 pl-4 text-xs text-zinc-500 line-clamp-1 m-0">
+                          {task.context}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1 shrink-0 sm:opacity-70 sm:group-hover:opacity-100 transition-opacity">
+                    <div className="flex flex-wrap items-center gap-1 shrink-0 sm:opacity-80 sm:group-hover:opacity-100 transition-opacity">
+                      {onFollowUp && (
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<MessageOutlined />}
+                          onClick={() => onFollowUp(task)}
+                          className="text-zinc-300 hover:text-emerald-300"
+                        >
+                          衍生/补充
+                        </Button>
+                      )}
                       <Button
                         size="small"
                         type="text"
@@ -248,27 +287,11 @@ export function TaskList({
                       >
                         完成
                       </Button>
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<ClockCircleOutlined />}
-                        loading={busyKey === `${task.id}:snooze_3d`}
-                        onClick={() => void run(task, 'snooze_3d')}
-                        className="text-zinc-400"
-                      >
-                        推迟3天
-                      </Button>
                       <Dropdown
                         trigger={['click']}
                         menu={{
                           items: moreItems,
-                          onClick: ({ key }) => {
-                            if (key === 'followup') {
-                              onFollowUp?.(task);
-                            } else {
-                              void run(task, key as TaskAction);
-                            }
-                          },
+                          onClick: ({ key }) => void run(task, key as TaskAction),
                         }}
                       >
                         <Button
@@ -284,19 +307,54 @@ export function TaskList({
                   </div>
 
                   {expanded && (
-                    <div className="mt-2 space-y-1.5 border-t border-zinc-800/70 pt-2 text-xs text-zinc-400">
+                    <div className="mt-2 space-y-2 border-t border-zinc-800/70 pt-2 text-xs text-zinc-400">
                       {task.context ? (
-                        <div className="whitespace-pre-wrap">{task.context}</div>
+                        <div className="whitespace-pre-wrap leading-relaxed">
+                          {renderTextWithLinks(task.context)}
+                        </div>
                       ) : (
-                        <div className="text-zinc-500">暂无补充上下文</div>
+                        <div className="text-zinc-500">暂无补充上下文，可直接点「衍生/补充」继续完善</div>
                       )}
-                      {task.source_log_content && (
-                        <div className="rounded bg-zinc-900/80 px-2.5 py-1.5 text-[11px] text-zinc-500">
-                          来源：{task.source_log_content}
+                      {derivedChildren.length > 0 && (
+                        <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2.5 py-2 space-y-1">
+                          <div className="text-[11px] text-zinc-500">
+                            已衍生事项（{derivedChildren.length}）
+                          </div>
+                          {derivedChildren.map((child) => {
+                            const childLabel =
+                              child.status === 'active' && child.is_focus === 1
+                                ? { text: '今日焦点', color: 'green' }
+                                : child.status === 'active'
+                                  ? { text: '待办', color: 'default' }
+                                  : ARCHIVE_STATUS_LABEL[child.status];
+                            return (
+                              <div key={child.id} className="flex items-center gap-2 text-xs">
+                                <Tag color={childLabel.color} className="!m-0 text-[10px]">
+                                  {childLabel.text}
+                                </Tag>
+                                <span
+                                  className={
+                                    child.status === 'done' ||
+                                    child.status === 'dropped' ||
+                                    child.status === 'ignored'
+                                      ? 'text-zinc-500 line-through truncate'
+                                      : 'text-zinc-300 truncate'
+                                  }
+                                >
+                                  {child.title}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
-                      {onFollowUp && (
-                        <div>
+                      {task.source_log_content && (
+                        <div className="rounded bg-zinc-900/80 px-2.5 py-1.5 text-[11px] text-zinc-500 whitespace-pre-wrap">
+                          来源：{renderTextWithLinks(task.source_log_content)}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-3">
+                        {onFollowUp && (
                           <Button
                             size="small"
                             type="link"
@@ -304,10 +362,20 @@ export function TaskList({
                             className="!px-0 !text-xs text-emerald-400"
                             onClick={() => onFollowUp(task)}
                           >
-                            补充进度 / 改期
+                            继续衍生 / 补充
                           </Button>
-                        </div>
-                      )}
+                        )}
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<PushpinOutlined />}
+                          loading={busyKey === `${task.id}:focus`}
+                          className="!px-0 !text-xs text-zinc-400 hover:text-zinc-200"
+                          onClick={() => void run(task, 'focus')}
+                        >
+                          置顶今日焦点
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>

@@ -8,8 +8,8 @@
 
 ### 四大核心原则
 
-1. **记录零摩擦（Stream-First）**：打开网页即可在顶部输入框“倾倒自然语言”，允许记录待办、灵感、吐槽、背景近况等任意碎片，即记即走或留在页面实时查看整理结果。
-2. **语义分流（`noop` 容忍）**：并非每条记录都要变成任务。AI 必须支持 `noop` 指令，将纯碎碎念静默留在原始流或沉淀为背景记忆，绝不强行制造焦虑待办。
+1. **记录零摩擦（Stream-First）**：打开网页即可在顶部输入框“倾倒自然语言”，允许记录待办、灵感、心得、链接、背景近况等任意内容，即记即走或留在页面实时查看整理结果。
+2. **默认进待办清单 + 可持续衍生（Seed-First）**：用户输入的新主题、心得、资料链接或计划**默认归入待办清单**并保留完整上下文，作为后续可继续补充（`update`）或拆出独立子项（`parent_task_id` 衍生关联）的孵化种子；个人近况约束伴随提取到 `memory_notes`（不吞条目），`noop` 仅用于毫无主题的纯情绪感叹或用户显式声明“仅记录”。
 3. **确定性优先（Patch Ops + 双写轻交互）**：
    * AI 不重写全量状态，只输出**增量操作指令（Patch Ops）**，由后端校验并在同步事务内确定性落库。
    * 仪表盘的轻交互按钮采用**双写机制**：点击后后端**同一事务内直写任务状态**（UI 零延迟反馈），同时**自动往 `raw_logs` 追加一条事件记录**留底，不触发额外的 LLM 调用。
@@ -113,6 +113,7 @@ PRAGMA foreign_keys = ON;
 | `mention_count` | INTEGER NOT NULL DEFAULT 1 | 在日志中被提及次数（识别僵尸任务） |
 | `is_focus` | INTEGER NOT NULL DEFAULT 0 | 是否被选入当前“今日焦点”（最多 3 条；看板只取 `status = 'active'` 的记录，关闭态会保留标记以便撤销还原） |
 | `zombie_reason` | TEXT | 若判定为僵尸任务，存放 AI 给出的打捞建议文案（可空；待打捞区只展示 `status = 'active'` 的记录） |
+| `parent_task_id` | TEXT | 可选父任务 ID（`REFERENCES tasks(id) ON DELETE SET NULL`），标识从哪条待办/心得衍生而来 |
 | `source_log_id` | INTEGER | 首次触发创建的 `raw_logs.id`（外键溯源） |
 | `created_at` | TEXT NOT NULL | 创建时间 |
 | `updated_at` | TEXT NOT NULL | 最后更新时间 |
@@ -177,7 +178,7 @@ PRAGMA foreign_keys = ON;
 * **面向页面实时反馈的防抖节奏**：新日志写入（`source !== 'quick_action'`）后触发 **4 秒防抖**（距本轮首条等待日志满 15 秒则强制触发，兼顾快速连敲两三句话的合并理解与页面等待体感）；点击页面顶栏 `[立即整理]`（`POST /api/sync`）可 0 延迟立即入队并一并重试 `failed` 日志。
 * **输入上下文（精简省 Token 且防重复建卡）**：
   1. 当前本地时间与本批日志的记录时间基准。
-  2. 当前所有 `status IN ('active', 'snoozed')` 的任务精简列表（`id`, `title`, `status`, `due_date`, `snooze_until`, `mention_count`, `is_focus`）。
+  2. 当前所有 `status IN ('active', 'snoozed')` 的任务精简列表（`id`, `title`, `context` 预览, `status`, `due_date`, `snooze_until`, `mention_count`, `is_focus`, `parent_task_id`）。
   3. 最近 48 小时内刚变更的最多 8 条 `status IN ('done', 'dropped')` 任务（仅 `id`, `title`, `status`，供识别“刚做完的事重复提及”或“刚才那个还没弄完需重开”）。
   4. 当前有效 `memory_notes`（`active = 1`，最多 15 条，含 `id`, `content`）。
   5. 本批次 `pending` 的 `raw_logs`（按 `id` 升序，每批最多 20 条）。
@@ -195,6 +196,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     context: z.string().default(''),
     due_date: DateStrSchema.nullable().optional(),
     is_focus: z.boolean().optional(),
+    parent_task_id: z.string().nullable().optional(),
     source_log_id: z.number().int(),
   }),
   z.object({
@@ -205,6 +207,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     due_date: DateStrSchema.nullable().optional(),
     reopen: z.boolean().optional(), // 原任务为 done/dropped/snoozed 时设为 true 可重开为 active
     increment_mention: z.boolean().default(true),
+    parent_task_id: z.string().nullable().optional(),
     source_log_id: z.number().int(),
   }),
   z.object({
@@ -262,7 +265,7 @@ export const ReducerResponseSchema = z.object({
 
 1. **晨间定调（`morning`）**：读取活跃任务、今日/逾期到期项与有效 `memory_notes`，挑选 1–3 件最值得推进的事，用自然、无压力的助理口吻生成晨报，写入 `reviews`（`read_at = NULL` 供页面置顶展示）并更新 `daily_brief` 与 `is_focus`。
 2. **晚间捡漏（`evening`）**：对比本地今日新增 `raw_logs`、今日完成项与早晨选定的 `is_focus` 任务，温和肯定今日进展并提示未收尾事项（用户在页面看到简报后直接在捕获框输入一句即可完成或推迟）。
-3. **周期打捞（`salvage`）**：筛选 `status = 'active'` 且（`mention_count >= 2` 且超过 5 天未更新，或创建已满 10 天——不论近期是否更新）的任务，逐条生成拆解或放弃建议写回 `tasks.zombie_reason` 供仪表盘打捞区展示。
+3. **周期打捞（`salvage`）**：仅筛选 `status = 'active'` 且非今日焦点，同时满足 **已逾期（`due_date < today`）** 或 **反复被提及（`mention_count >= 2` 且超过 5 天未更新）** 的任务生成拆解或放弃建议写回 `tasks.zombie_reason`；普通无期限的长期储备/孵化种子不会被自动打成僵尸。
 4. **结构化输出与信噪比红线（`SILENT` 机制）**：
 
 ```typescript
@@ -300,6 +303,8 @@ export const ReviewerResponseSchema = z.object({
 | `drop` | 今日焦点 / 活跃任务 / 打捞区 | `status = 'dropped'` | `[快捷操作] 放弃任务：{task.title}` |
 | `ignore` | 今日焦点 / 活跃任务 | `status = 'ignored'` | `[纠偏] 误识别为任务，已忽略：{task.title}` |
 | `restore` | 操作后 5 秒撤销条 / 已归档折叠区 | `status = 'active', snooze_until = NULL` | `[快捷操作] 恢复为活跃任务：{task.title}` |
+| `focus` | 待办清单更多菜单 / 展开详情 | `status = 'active', snooze_until = NULL, is_focus = 1`（超 3 条时顺位降出最末焦点） | `[快捷操作] 设为今日焦点：{task.title}` |
+| `unfocus` | 今日焦点更多菜单 | `is_focus = 0` | `[快捷操作] 移出今日焦点：{task.title}` |
 
 `is_focus` 与 `zombie_reason` 在轻交互中保持不变：看板查询只取 `status = 'active'` 的记录，因此关闭后不会重新出现，而 5 秒内撤销能原样回到「今日焦点」或「长期滞留打捞」区。
 
@@ -324,7 +329,7 @@ export const ReviewerResponseSchema = z.object({
 | `POST /api/logs` | Cookie 或 Bearer | 追加原始日志并触发 4 秒防抖整理（非空、10,000 字上限；`source` 区分 `web` / `api` / `agent`） |
 | `GET /api/logs?limit=50&offset=0&q=&from=&to=&status=` | Cookie 或 Bearer | 分页、关键词与日期/状态筛选原始记录流 |
 | `GET /api/dashboard` | Cookie 或 Bearer | 惰性唤醒过期 `snoozed` 后一次性返回 `daily_brief`、未读简报、焦点/打捞/活跃/归档任务及 `sync_state` |
-| `POST /api/tasks/:id/action` | Cookie 或 Bearer | 轻交互双写（`complete` / `snooze_3d` / `snooze_7d` / `drop` / `ignore` / `restore`） |
+| `POST /api/tasks/:id/action` | Cookie 或 Bearer | 轻交互双写（`complete` / `snooze_3d` / `snooze_7d` / `drop` / `ignore` / `restore` / `focus` / `unfocus`） |
 | `POST /api/sync` | Cookie | 跳过防抖立即整理，并把 `failed` 日志重新入队 |
 | `GET /api/reviews?limit=20` | Cookie 或 Bearer | 历史简报列表 |
 | `POST /api/reviews/:id/read` | Cookie 或 Bearer | 未读简报标记已读 |
@@ -365,7 +370,7 @@ export const ReviewerResponseSchema = z.object({
    * 仅当存在 `zombie_reason` 非空的活跃任务时渲染，展示 AI 给出的拆解或放弃建议，附带 `[完成]` `[推迟一周]` `[放弃]`。
 
 5. **待办清单 / 其余待办与底部归档折叠区**
-   * 有今日焦点时标题显示 `其余待办`，无今日焦点时显示 `待办清单`（副注说明暂未排入今日焦点），以紧凑单行列表展示其余活跃任务，标注提及次数（`>= 2` 时显示）与截止日期；点击展开只读查看 `context` 与关联原始日志。
+   * 有今日焦点时标题显示 `其余待办`，无今日焦点时显示 `待办清单`（副注说明暂未排入今日焦点），以列表展示活跃任务与单行上下文预览，展示 `衍生自 …` / `已衍生 N` 关系徽章与截止日期；行内突出 `[衍生/补充]` 与 `[完成]`，把 `[置顶今日焦点]`、`[推迟3天]`、`[放弃]`、`[误识别]` 收进更多菜单；点击展开可查看完整上下文（URL 自动可点）、已衍生子项列表与关联原始日志。
    * 底部默认折叠“已延后（Snoozed）与近期归档”，每项右侧提供 `[恢复]`；每次点击任意轻按钮后底部浮出 5 秒 `已标记完成 —— [撤销]` 提示条。
 
 6. **原始记录流抽屉 & 设置抽屉**

@@ -57,10 +57,10 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 1. \`GET /api/agent/jobs\`：检查是否有待处理作业（\`pending_logs_count\` 与 \`jobs\` 队列，无活可直接退出省额度）。
 2. \`POST /api/agent/jobs/:id/claim\`：可选抢占租约（防止多个 Agent 并发重复整理）。
 3. \`GET /api/agent/context\`：读取完整上下文（支持 \`from=YYYY-MM-DD\`、\`to=YYYY-MM-DD\`、\`include_archived=1\`、\`log_limit=1..200\`（默认 50））。
-4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`create\` 支持可选 \`is_focus: true\`；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
+4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`create\` 支持可选 \`is_focus: true\` 与 \`parent_task_id\` 衍生关联；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
 5. \`POST /api/agent/review\`：向 Web 页面顶部简报卡写入回顾（\`review_type\`: \`morning | evening | salvage | summary\`）。
 6. \`POST /api/logs\` & \`GET /api/logs\`：写入新记录或分页检索不可变原始记录流（支持 \`from\`, \`to\`, \`status\`, \`q\`, \`limit\`, \`offset\`）。
-7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore\`）。
+7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore | focus | unfocus\`）。
 8. \`GET /api/agent/memories\` / \`POST /api/agent/memories/:id/archive|restore\`：管理个人背景记忆。
 9. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`；将某项 Cron 设为空字符串 \`""\` 可关闭该定时简报）。
 10. \`GET /api/agent/skill\`：导出即用 \`SKILL.md\`。
@@ -119,14 +119,15 @@ Auth header: \`Authorization: Bearer <YOUR_MINDAY_API_TOKEN>\`
    - If \`pending_logs_count === 0\` and \`jobs.length === 0\`, stop immediately (zero LLM work needed).
 2. If jobs exist, claim the target job with \`minday_claim_job\` (or \`POST /api/agent/jobs/:id/claim\`).
 3. Call \`minday_get_context\` (or \`GET /api/agent/context\`) to inspect \`pending_logs\`, \`open_tasks\`, \`zombie_candidates\`, \`memories\`, and \`recent_reviews\`.
-4. Follow the 4-way classification & anti-anxiety rules:
-   - Use \`create\` (\`due_date: null\`, omit \`is_focus\` / set \`false\`) for planned non-urgent actions or learning/prep items (even with URLs); extract concrete uncompleted action bullets from mixed notes while skipping reflections or already-done items.
-   - Set \`is_focus: true\` on \`create\` (or include IDs in \`daily_focus_ids\`) ONLY for urgent / today-scoped tasks (max 3 total). Never put planned someday items into Today's Focus.
-   - Use \`add_memory\` strictly for personal context/constraints affecting scheduling (not tasks or course links); use \`noop\` for pure vents/reflections/already-done notes.
+4. Follow the default-to-backlog & derivation rules:
+   - Inputs default to the Backlog (\`create\` with \`due_date: null\`, omit \`is_focus\` / set \`false\`) unless they update/act on an existing task, keeping full links and notes in \`context\`.
+   - When deriving an independent action item from an existing seed/note, use \`create\` with \`parent_task_id\` pointing to the parent task while keeping the parent intact; when adding thoughts/progress to an existing item, use \`update\` with \`context_append\`.
+   - Set \`is_focus: true\` on \`create\` (or include IDs in \`daily_focus_ids\`) ONLY for urgent / today-scoped tasks (max 3 total). Never put planned someday seeds into Today's Focus.
+   - Use \`add_memory\` as a companion op strictly for personal context/constraints affecting scheduling (never instead of creating a task); reserve \`noop\` strictly for pure emotional vents with no topic or explicit "仅记录" requests.
    - Keep \`daily_brief\` as a concise summary of today's focus/rhythm (<=45 chars) — omit it when focus did not change and never write operation changelogs.
    - Deduplicate against \`open_tasks\` using \`update\` instead of \`create\`.
    - Resolve relative dates ("明天", "下周三") using each log's own \`local_date\` / \`tomorrow\`.
-   - For reviews (\`morning\` / \`evening\` / \`salvage\` / \`summary\`), set \`silent: true\` and \`message: ""\` if nothing needs user attention.
+   - For reviews (\`morning\` / \`evening\` / \`salvage\` / \`summary\`), set \`silent: true\` and \`message: ""\` if nothing needs user attention (salvage targets overdue tasks or \`mention_count >= 2\` stalled >5 days, not unscheduled backlog seeds).
 5. Submit \`minday_apply_patch\` / \`minday_publish_review\` (passing \`job_id\` when working on a queued job).
 `;
 }
@@ -210,7 +211,7 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
 
   const openTasks = db
     .prepare(
-      `SELECT id, title, context, status, due_date, snooze_until, mention_count, is_focus, zombie_reason, source_log_id, created_at, updated_at
+      `SELECT id, title, context, status, due_date, snooze_until, mention_count, is_focus, zombie_reason, parent_task_id, source_log_id, created_at, updated_at
        FROM tasks
        WHERE status IN ('active', 'snoozed')
        ORDER BY is_focus DESC, due_date IS NULL ASC, due_date ASC, updated_at DESC`,
@@ -219,7 +220,7 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
 
   const closedTasks = db
     .prepare(
-      `SELECT id, title, context, status, due_date, source_log_id, created_at, updated_at
+      `SELECT id, title, context, status, due_date, parent_task_id, source_log_id, created_at, updated_at
        FROM tasks
        WHERE status IN ('done', 'dropped', 'ignored')
        ORDER BY updated_at DESC
@@ -228,12 +229,13 @@ export function getAgentContextData(db: DatabaseSync, opts: AgentContextOpts = {
     .all(includeArchived ? 100 : 20) as Array<Record<string, unknown>>;
 
   const stale5d = addDaysToDateStr(timeCtx.date, -5);
-  const stale10d = addDaysToDateStr(timeCtx.date, -10);
   const zombieCandidates = openTasks.filter((t) => {
     if (t.status !== 'active' || Number(t.is_focus ?? 0) === 1) return false;
     const updatedDay = String(t.updated_at ?? '').slice(0, 10);
-    const createdDay = String(t.created_at ?? '').slice(0, 10);
-    return (Number(t.mention_count ?? 1) >= 2 && updatedDay <= stale5d) || createdDay <= stale10d;
+    const dueDate = typeof t.due_date === 'string' ? t.due_date : '';
+    const isOverdue = Boolean(dueDate && dueDate < timeCtx.date);
+    const isStalledRepeated = Number(t.mention_count ?? 1) >= 2 && updatedDay <= stale5d;
+    return isOverdue || isStalledRepeated;
   });
 
   const memories = db
@@ -572,21 +574,62 @@ export function executeTaskAction(
       snoozeUntil = null;
       logContent = `[快捷操作] 恢复为活跃任务：${existing.title}`;
       break;
+    case 'focus':
+      nextStatus = 'active';
+      snoozeUntil = null;
+      logContent = `[快捷操作] 设为今日焦点：${existing.title}`;
+      break;
+    case 'unfocus':
+      nextStatus = 'active';
+      snoozeUntil = null;
+      logContent = `[快捷操作] 移出今日焦点：${existing.title}`;
+      break;
   }
 
   let logId = 0;
   inTransaction(db, () => {
-    // 关闭任务时不抹掉 is_focus / zombie_reason：这两个标记决定任务出现在
-    // 「今日焦点」还是「长期滞留打捞」，5 秒内撤销要原样带回。看板的焦点/
-    // 打捞/活跃三条查询都带 status='active'，完成、搁置与归档查询不看这两个标记，
-    // 所以留在关闭态上的标记不会让任务重新露出来。
-    db.prepare(
-      `UPDATE tasks
-       SET status = ?,
-           snooze_until = ?,
-           updated_at = ?
-       WHERE id = ?`,
-    ).run(nextStatus, snoozeUntil, timeCtx.iso, taskId);
+    if (action === 'focus') {
+      const otherFocus = db
+        .prepare(
+          `SELECT id FROM tasks
+           WHERE status = 'active' AND is_focus = 1 AND id != ?
+           ORDER BY due_date IS NULL ASC, due_date ASC, updated_at DESC`,
+        )
+        .all(taskId) as Array<{ id: string }>;
+      if (otherFocus.length > 2) {
+        const demoteStmt = db.prepare('UPDATE tasks SET is_focus = 0 WHERE id = ?');
+        for (const row of otherFocus.slice(2)) {
+          demoteStmt.run(row.id);
+        }
+      }
+      db.prepare(
+        `UPDATE tasks
+         SET status = 'active',
+             snooze_until = NULL,
+             is_focus = 1,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(timeCtx.iso, taskId);
+    } else if (action === 'unfocus') {
+      db.prepare(
+        `UPDATE tasks
+         SET is_focus = 0,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(timeCtx.iso, taskId);
+    } else {
+      // 关闭任务时不抹掉 is_focus / zombie_reason：这两个标记决定任务出现在
+      // 「今日焦点」还是「长期滞留打捞」，5 秒内撤销要原样带回。看板的焦点/
+      // 打捞/活跃三条查询都带 status='active'，完成、搁置与归档查询不看这两个标记，
+      // 所以留在关闭态上的标记不会让任务重新露出来。
+      db.prepare(
+        `UPDATE tasks
+         SET status = ?,
+             snooze_until = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(nextStatus, snoozeUntil, timeCtx.iso, taskId);
+    }
 
     const logRes = db
       .prepare(
@@ -599,9 +642,10 @@ export function executeTaskAction(
 
   const updated = db
     .prepare(
-      `SELECT t.*, l.content AS source_log_content
+      `SELECT t.*, l.content AS source_log_content, p.title AS parent_task_title
        FROM tasks t
        LEFT JOIN raw_logs l ON l.id = t.source_log_id
+       LEFT JOIN tasks p ON p.id = t.parent_task_id
        WHERE t.id = ?`,
     )
     .get(taskId) as unknown as TaskItem;

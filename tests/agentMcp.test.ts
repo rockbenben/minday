@@ -885,13 +885,16 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     });
     expect(badJobIdRes.status).toBe(400);
 
-    // Old focus tasks should not appear in zombie_candidates, while non-focus old tasks should
+    // Salvage candidates include only overdue or repeatedly-mentioned (>5d stale) non-focus tasks,
+    // never unscheduled single-mention backlog seeds.
     failHookCtx.db
       .prepare(
-        `INSERT INTO tasks (id, title, context, status, is_focus, created_at, updated_at)
+        `INSERT INTO tasks (id, title, context, status, due_date, mention_count, is_focus, created_at, updated_at)
          VALUES
-           ('t_901', '老旧焦点任务', '', 'active', 1, '2026-10-01T09:00:00+08:00', '2026-10-01T09:00:00+08:00'),
-           ('t_902', '老旧普通任务', '', 'active', 0, '2026-10-01T09:00:00+08:00', '2026-10-01T09:00:00+08:00')`,
+           ('t_901', '老旧焦点任务', '', 'active', '2026-10-05', 3, 1, '2026-10-01T09:00:00+08:00', '2026-10-01T09:00:00+08:00'),
+           ('t_902', '老旧普通储备项', '', 'active', NULL, 1, 0, '2026-10-01T09:00:00+08:00', '2026-10-01T09:00:00+08:00'),
+           ('t_903', '逾期未处理待办', '', 'active', '2026-10-05', 1, 0, '2026-12-01T09:00:00+08:00', '2026-12-01T09:00:00+08:00'),
+           ('t_904', '反复提及未推进', '', 'active', NULL, 2, 0, '2026-10-01T09:00:00+08:00', '2026-10-01T09:00:00+08:00')`,
       )
       .run();
     const zombieCtxRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/agent/context', {
@@ -901,9 +904,9 @@ describe('External agent hosting parity, MCP, and webhook', () => {
     const zombieCtxJson = (await zombieCtxRes.json()) as {
       zombie_candidates: Array<{ id: string }>;
     };
-    expect(zombieCtxJson.zombie_candidates.map((t) => t.id)).toEqual(['t_902']);
+    expect(zombieCtxJson.zombie_candidates.map((t) => t.id)).toEqual(['t_903', 't_904']);
 
-    // Verify MCP minday_apply_patch supports create.is_focus promotion without daily_focus_ids
+    // Verify MCP minday_apply_patch supports create.is_focus, parent_task_id derivation, and focus/unfocus actions
     const mcpPatchRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
@@ -916,7 +919,7 @@ describe('External agent hosting parity, MCP, and webhook', () => {
           arguments: {
             ops: [
               { op: 'create', title: '今天急着修的线上问题', is_focus: true },
-              { op: 'create', title: '后续有空研究的资料', due_date: null },
+              { op: 'create', title: '后续有空研究的资料', due_date: null, parent_task_id: 't_902' },
             ],
           },
         },
@@ -936,10 +939,33 @@ describe('External agent hosting parity, MCP, and webhook', () => {
       .prepare('SELECT is_focus FROM tasks WHERE id = ?')
       .get(patchOutcome.created_tasks[0]!.id) as { is_focus: number };
     const laterTask = failHookCtx.db
-      .prepare('SELECT is_focus FROM tasks WHERE id = ?')
-      .get(patchOutcome.created_tasks[1]!.id) as { is_focus: number };
+      .prepare('SELECT is_focus, parent_task_id FROM tasks WHERE id = ?')
+      .get(patchOutcome.created_tasks[1]!.id) as { is_focus: number; parent_task_id: string | null };
     expect(urgentTask.is_focus).toBe(1);
     expect(laterTask.is_focus).toBe(0);
+    expect(laterTask.parent_task_id).toBe('t_902');
+
+    const mcpFocusRes = await failHookCtx.app.request('http://127.0.0.1:3000/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${failHookCtx.apiToken}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 78,
+        method: 'tools/call',
+        params: {
+          name: 'minday_task_action',
+          arguments: {
+            task_id: patchOutcome.created_tasks[1]!.id,
+            action: 'focus',
+          },
+        },
+      }),
+    });
+    expect(mcpFocusRes.status).toBe(200);
+    const pinnedRow = failHookCtx.db
+      .prepare('SELECT is_focus FROM tasks WHERE id = ?')
+      .get(patchOutcome.created_tasks[1]!.id) as { is_focus: number };
+    expect(pinnedRow.is_focus).toBe(1);
 
     failHookCtx.db.close();
     ctx.db.close();

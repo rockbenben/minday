@@ -8,6 +8,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
+import { renderTextWithLinks } from '../utils/renderTextWithLinks.js';
 import type {
   LogProcessStatus,
   LogSource,
@@ -180,7 +181,7 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
                   <div className="text-xs text-zinc-400">{log.ai_summary}</div>
                 )}
                 <div className="text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
-                  {log.content}
+                  {renderTextWithLinks(log.content)}
                 </div>
                 {log.error_detail && (
                   <div className="rounded bg-rose-950/30 border border-rose-500/20 px-2.5 py-1.5 text-xs text-rose-300">

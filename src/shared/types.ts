@@ -9,6 +9,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     context: z.string().default(''),
     due_date: DateStrSchema.nullable().optional(),
     is_focus: z.boolean().optional(),
+    parent_task_id: z.string().trim().min(1).nullable().optional(),
     source_log_id: z.number().int(),
   }),
   z.object({
@@ -19,6 +20,7 @@ export const PatchOpSchema = z.discriminatedUnion('op', [
     due_date: DateStrSchema.nullable().optional(),
     reopen: z.boolean().optional(),
     increment_mention: z.boolean().default(true),
+    parent_task_id: z.string().trim().min(1).nullable().optional(),
     source_log_id: z.number().int(),
   }),
   z.object({
@@ -71,6 +73,7 @@ export const AgentPatchOpSchema = z.discriminatedUnion('op', [
     context: z.string().default(''),
     due_date: DateStrSchema.nullable().optional(),
     is_focus: z.boolean().optional(),
+    parent_task_id: z.string().trim().min(1).nullable().optional(),
     source_log_id: z.number().int().optional(),
   }),
   z.object({
@@ -83,6 +86,7 @@ export const AgentPatchOpSchema = z.discriminatedUnion('op', [
     increment_mention: z.boolean().default(true),
     clear_zombie: z.boolean().optional(),
     zombie_reason: z.string().trim().nullable().optional(),
+    parent_task_id: z.string().trim().min(1).nullable().optional(),
     source_log_id: z.number().int().optional(),
   }),
   z.object({
@@ -194,6 +198,8 @@ export const TaskActionSchema = z.enum([
   'drop',
   'ignore',
   'restore',
+  'focus',
+  'unfocus',
 ]);
 
 export type TaskAction = z.infer<typeof TaskActionSchema>;
@@ -253,6 +259,8 @@ export interface TaskItem {
   mention_count: number;
   is_focus: number;
   zombie_reason: string | null;
+  parent_task_id: string | null;
+  parent_task_title: string | null;
   source_log_id: number | null;
   source_log_content: string | null;
   created_at: string;

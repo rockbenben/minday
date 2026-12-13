@@ -61,6 +61,7 @@ function renderMarkdownBackup(payload: {
     for (const t of openTasks) {
       const meta: string[] = [STATUS_LABEL[t.status] ?? t.status];
       if (t.is_focus) meta.push('今日焦点');
+      if (t.parent_task_id) meta.push(`衍生自 ${t.parent_task_title ?? t.parent_task_id}`);
       if (t.due_date) meta.push(`截止 ${t.due_date}`);
       if (t.snooze_until) meta.push(`延后至 ${t.snooze_until}`);
       lines.push(`- [${t.id}] **${t.title}**（${meta.join(' · ')}）`);
@@ -140,10 +141,12 @@ export function createExportRoutes(db: DatabaseSync, tz?: string): Hono {
     const tasks = db
       .prepare(
         `SELECT t.id, t.title, t.context, t.status, t.due_date, t.snooze_until,
-                t.mention_count, t.is_focus, t.zombie_reason, t.source_log_id,
+                t.mention_count, t.is_focus, t.zombie_reason, t.parent_task_id,
+                p.title AS parent_task_title, t.source_log_id,
                 l.content AS source_log_content, t.created_at, t.updated_at
          FROM tasks t
          LEFT JOIN raw_logs l ON l.id = t.source_log_id
+         LEFT JOIN tasks p ON p.id = t.parent_task_id
          ORDER BY t.status ASC, t.updated_at DESC`,
       )
       .all() as unknown as TaskItem[];

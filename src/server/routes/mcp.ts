@@ -164,6 +164,11 @@ const MCP_TOOLS: McpToolDef[] = [
               increment_mention: { type: 'boolean' },
               clear_zombie: { type: 'boolean' },
               zombie_reason: { type: ['string', 'null'] },
+              parent_task_id: {
+                type: ['string', 'null'],
+                description:
+                  'Optional parent task ID when deriving a new child task from an existing seed/item (or linking on update).',
+              },
               content: { type: 'string' },
               memory_id: { type: 'integer' },
               reason: { type: 'string' },
@@ -215,12 +220,12 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'minday_task_action',
-    description: 'Execute a deterministic dual-write task action (complete, snooze_3d, snooze_7d, drop, ignore, restore).',
+    description: 'Execute a deterministic dual-write task action (complete, snooze_3d, snooze_7d, drop, ignore, restore, focus, unfocus).',
     inputSchema: {
       type: 'object',
       properties: {
         task_id: { type: 'string', description: 'Task ID e.g. t_101' },
-        action: { type: 'string', enum: ['complete', 'snooze_3d', 'snooze_7d', 'drop', 'ignore', 'restore'] },
+        action: { type: 'string', enum: ['complete', 'snooze_3d', 'snooze_7d', 'drop', 'ignore', 'restore', 'focus', 'unfocus'] },
       },
       required: ['task_id', 'action'],
     },
