@@ -182,10 +182,10 @@ export async function callLlm(
       };
     }
 
+    headers['user-agent'] = 'minday/1.0';
     const sessionHeader = sessionHeaderFor(endpoint.baseUrl, endpoint.protocol);
     if (sessionHeader) {
       headers[sessionHeader] = opts.sessionId?.trim() || randomUUID();
-      headers['user-agent'] = 'minday/1.0';
     }
 
     let res: Response;

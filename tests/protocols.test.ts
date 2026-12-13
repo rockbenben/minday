@@ -124,5 +124,6 @@ describe('OpenCode Go sessionHeader handling', () => {
     expect(headersAt(0)['x-opencode-session']).not.toBe(headersAt(1)['x-opencode-session']);
     expect(headersAt(2)['x-opencode-session']).toBe('sess-explicit-1');
     expect(headersAt(3)['x-opencode-session']).toBeUndefined();
+    expect(headersAt(3)['user-agent']).toBe('minday/1.0');
   });
 });
