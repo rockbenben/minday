@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import {
   BellOutlined,
-  GithubOutlined,
   HistoryOutlined,
   LoadingOutlined,
   SendOutlined,
@@ -13,8 +12,6 @@ import {
 import type { SyncState } from '../../shared/types.js';
 import { NO_AUTOFILL_DATA_ATTRS } from '../utils/noAutofill.js';
 import { BrandMark } from './BrandMark.js';
-
-const GITHUB_REPO_URL = 'https://github.com/rockbenben/minday';
 
 interface CaptureBoxProps {
   syncState: SyncState;
@@ -56,6 +53,12 @@ export function CaptureBox({
     });
     return () => cancelAnimationFrame(frameId);
   }, [prefill?.seq]);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
 
   const handleSend = async () => {
     const content = text.trim();
@@ -189,6 +192,7 @@ export function CaptureBox({
               size="small"
               icon={<BellOutlined />}
               onClick={onOpenReviews}
+              aria-label="助理简报"
               className="text-zinc-400 hover:text-zinc-100"
             >
               <span className="hidden sm:inline">简报</span>
@@ -200,33 +204,23 @@ export function CaptureBox({
               size="small"
               icon={<HistoryOutlined />}
               onClick={onOpenLogs}
+              aria-label="原始记录流"
               className="text-zinc-400 hover:text-zinc-100"
             >
               <span className="hidden sm:inline">记录流</span>
             </Button>
           </Tooltip>
-          <Tooltip title="设置">
+          <Tooltip title="系统设置">
             <Button
               type="text"
               size="small"
               icon={<SettingOutlined />}
               onClick={onOpenSettings}
+              aria-label="系统设置"
               className="text-zinc-400 hover:text-zinc-100"
             >
               <span className="hidden sm:inline">设置</span>
             </Button>
-          </Tooltip>
-          <Tooltip title="GitHub 仓库">
-            <Button
-              type="text"
-              size="small"
-              icon={<GithubOutlined />}
-              href={GITHUB_REPO_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="GitHub 仓库"
-              className="text-zinc-400 hover:text-zinc-100"
-            />
           </Tooltip>
         </div>
       </div>
@@ -253,9 +247,10 @@ export function CaptureBox({
           }}
           className="text-sm text-zinc-100 placeholder:text-zinc-500 resize-none !px-1"
         />
-        <div className="mt-2 flex items-center justify-between px-1">
+        <div className="mt-2 flex items-center justify-between gap-2 px-1">
           <span className="text-[11px] text-zinc-500">
-            Ctrl / Cmd + Enter 发送 · 纯文本流无需选分类
+            <span className="hidden sm:inline">Ctrl / Cmd + Enter 发送 · 纯文本流无需选分类</span>
+            <span className="sm:hidden">纯文本流 · 想到什么直接记</span>
           </span>
           <Button
             type="primary"

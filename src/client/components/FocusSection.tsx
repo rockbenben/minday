@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Button, Tag, Tooltip } from 'antd';
+import { Button, Dropdown, Tag, Tooltip } from 'antd';
 import {
   CheckOutlined,
   ClockCircleOutlined,
   CloseOutlined,
   MessageOutlined,
+  MoreOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import type { TaskAction, TaskItem } from '../../shared/types.js';
@@ -61,14 +62,14 @@ export function FocusSection({
 
   return (
     <section className="space-y-3">
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="space-y-1">
         <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400 m-0">
           今日焦点
         </h2>
         {dailyBrief && (
-          <span className="text-xs text-zinc-400 truncate max-w-[75%]" title={briefLabel}>
+          <p className="text-xs leading-relaxed text-zinc-400 m-0">
             {briefLabel}
-          </span>
+          </p>
         )}
       </div>
 
@@ -76,6 +77,9 @@ export function FocusSection({
         <div className="grid grid-cols-1 gap-2.5">
           {tasks.map((task) => {
             const expanded = expandedId === task.id;
+            const hasDetails = Boolean(task.context || task.source_log_content);
+            const moreBusy =
+              busyKey === `${task.id}:drop` || busyKey === `${task.id}:ignore`;
             return (
               <div
                 key={task.id}
@@ -83,8 +87,23 @@ export function FocusSection({
               >
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
                   <div
-                    className="min-w-0 flex-1 cursor-pointer"
-                    onClick={() => setExpandedId(expanded ? null : task.id)}
+                    className={`min-w-0 flex-1 ${hasDetails ? 'cursor-pointer' : ''}`}
+                    role={hasDetails ? 'button' : undefined}
+                    tabIndex={hasDetails ? 0 : undefined}
+                    aria-expanded={hasDetails ? expanded : undefined}
+                    onClick={
+                      hasDetails ? () => setExpandedId(expanded ? null : task.id) : undefined
+                    }
+                    onKeyDown={
+                      hasDetails
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setExpandedId(expanded ? null : task.id);
+                            }
+                          }
+                        : undefined
+                    }
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-zinc-100">
@@ -143,26 +162,35 @@ export function FocusSection({
                         </Button>
                       </Tooltip>
                     )}
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={<CloseOutlined />}
-                      loading={busyKey === `${task.id}:drop`}
-                      onClick={() => void run(task, 'drop')}
-                      className="text-zinc-400"
+                    <Dropdown
+                      trigger={['click']}
+                      menu={{
+                        items: [
+                          {
+                            key: 'drop',
+                            icon: <CloseOutlined />,
+                            label: '放弃任务',
+                            disabled: moreBusy,
+                          },
+                          {
+                            key: 'ignore',
+                            icon: <StopOutlined />,
+                            label: '标为误识别',
+                            disabled: moreBusy,
+                          },
+                        ],
+                        onClick: ({ key }) => void run(task, key as TaskAction),
+                      }}
                     >
-                      放弃
-                    </Button>
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={<StopOutlined />}
-                      loading={busyKey === `${task.id}:ignore`}
-                      onClick={() => void run(task, 'ignore')}
-                      className="text-zinc-500"
-                    >
-                      误识别
-                    </Button>
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<MoreOutlined />}
+                        loading={moreBusy}
+                        aria-label="更多操作"
+                        className="text-zinc-400 hover:text-zinc-100"
+                      />
+                    </Dropdown>
                   </div>
                 </div>
               </div>

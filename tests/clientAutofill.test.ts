@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ConfigProvider } from 'antd';
 import { describe, expect, it } from 'vitest';
 import { AiSettingsSection } from '../src/client/components/AiSettingsSection.js';
+import { CaptureBox } from '../src/client/components/CaptureBox.js';
 import { FocusSection } from '../src/client/components/FocusSection.js';
 import { LoginView } from '../src/client/components/LoginView.js';
 import { ScheduleSettingsSection } from '../src/client/components/ScheduleSettingsSection.js';
@@ -229,6 +230,84 @@ describe('client autofill protection', () => {
       'utf8',
     );
     expect(reviewBannerSource).toContain("'summary'");
+  });
+
+  it('keeps GitHub link out of CaptureBox header and places it in SettingsDrawer About bar', () => {
+    const captureHtml = renderToStaticMarkup(
+      React.createElement(
+        ConfigProvider,
+        {
+          input: { autoComplete: 'off' },
+          textArea: { autoComplete: 'off' },
+          select: { autoComplete: 'off' },
+        },
+        React.createElement(CaptureBox, {
+          syncState: {
+            pending_count: 0,
+            failed_count: 0,
+            last_error: null,
+            is_processing: false,
+            ai_configured: true,
+            ai_mode: 'api',
+            pending_jobs_count: 0,
+            last_agent_seen_at: null,
+            last_agent_name: null,
+          },
+          onSubmitLog: async () => true,
+          onSyncNow: async () => undefined,
+          onOpenReviews: () => undefined,
+          onOpenLogs: () => undefined,
+          onOpenSettings: () => undefined,
+        }),
+      ),
+    );
+
+    expect(captureHtml).not.toContain('github.com/rockbenben/minday');
+    expect(captureHtml).toContain('aria-label="助理简报"');
+    expect(captureHtml).toContain('aria-label="原始记录流"');
+    expect(captureHtml).toContain('aria-label="系统设置"');
+
+    const settingsSource = fs.readFileSync(
+      path.join(CLIENT_DIR, 'components/SettingsDrawer.tsx'),
+      'utf8',
+    );
+    expect(settingsSource).toContain('https://github.com/rockbenben/minday');
+    expect(settingsSource).toContain('GitHub 仓库');
+  });
+
+  it('renders unified today and overdue date badges in TaskList', () => {
+    const baseTask: TaskItem = {
+      id: 't_due_1',
+      title: '今天要提交周报',
+      context: '',
+      status: 'active',
+      due_date: '2026-12-13',
+      snooze_until: null,
+      mention_count: 1,
+      is_focus: 0,
+      zombie_reason: null,
+      source_log_id: 1,
+      source_log_content: null,
+      created_at: '2026-12-12T09:00:00+08:00',
+      updated_at: '2026-12-12T09:00:00+08:00',
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(TaskList, {
+        today: '2026-12-13',
+        activeTasks: [
+          baseTask,
+          { ...baseTask, id: 't_due_2', title: '逾期任务', due_date: '2026-12-10' },
+        ],
+        snoozedTasks: [],
+        archivedTasks: [],
+        hasAnyTasks: true,
+        onAction: async () => undefined,
+      }),
+    );
+
+    expect(html).toContain('今天到期');
+    expect(html).toContain('已逾期 2026-12-10');
   });
 
   it('enforces source-level regression guards across client components and CSS', () => {

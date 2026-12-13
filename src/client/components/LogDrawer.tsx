@@ -171,14 +171,14 @@ export function LogDrawer({ open, onClose }: LogDrawerProps) {
                     <Tag color={st.color} className="!m-0 text-[11px]">
                       {st.text}
                     </Tag>
-                    {log.ai_summary && (
-                      <span className="text-zinc-400">{log.ai_summary}</span>
-                    )}
                   </div>
                   <span className="text-zinc-500">
                     #{log.id} · {log.created_at.slice(0, 16).replace('T', ' ')}
                   </span>
                 </div>
+                {log.ai_summary && (
+                  <div className="text-xs text-zinc-400">{log.ai_summary}</div>
+                )}
                 <div className="text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
                   {log.content}
                 </div>

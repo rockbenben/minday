@@ -31,18 +31,13 @@ export function ReviewBanner({ review, onDismiss }: ReviewBannerProps) {
   };
 
   return (
-    <section className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-4 py-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex items-center gap-2 text-xs text-emerald-300">
-            <Tag color="green" className="!m-0">
-              {TYPE_LABEL[review.review_type]}
-            </Tag>
-            <span className="text-zinc-500">{review.created_at.slice(0, 16).replace('T', ' ')}</span>
-          </div>
-          <p className="text-sm leading-relaxed text-zinc-200 whitespace-pre-wrap m-0">
-            {review.content}
-          </p>
+    <section className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-4 py-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs text-emerald-300">
+          <Tag color="green" className="!m-0">
+            {TYPE_LABEL[review.review_type]}
+          </Tag>
+          <span className="text-zinc-500">{review.created_at.slice(0, 16).replace('T', ' ')}</span>
         </div>
         <Button
           size="small"
@@ -55,6 +50,9 @@ export function ReviewBanner({ review, onDismiss }: ReviewBannerProps) {
           收起已读
         </Button>
       </div>
+      <p className="text-sm leading-relaxed text-zinc-200 whitespace-pre-wrap m-0">
+        {review.content}
+      </p>
     </section>
   );
 }

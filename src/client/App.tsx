@@ -84,6 +84,9 @@ function Workbench() {
       setDashboard(null);
     });
     checkAuth();
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
   }, [checkAuth]);
 
   useEffect(() => {
@@ -325,7 +328,7 @@ function Workbench() {
       </main>
 
       {undoItem && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-full border border-zinc-700 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-200 shadow-2xl backdrop-blur">
+        <div className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-full border border-zinc-700 bg-zinc-900/95 px-4 py-2 text-xs text-zinc-200 shadow-2xl backdrop-blur">
           <span className="truncate max-w-[220px]">
             {undoItem.label}：{undoItem.title}
           </span>

@@ -17,6 +17,7 @@ import {
   BellOutlined,
   CopyOutlined,
   DownloadOutlined,
+  GithubOutlined,
   LogoutOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -33,8 +34,11 @@ import type {
 import { copyToClipboard } from '../utils/clipboard.js';
 import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
 import { AiSettingsSection } from './AiSettingsSection.js';
+import { BrandMark } from './BrandMark.js';
 import { ScheduleSettingsSection } from './ScheduleSettingsSection.js';
 import { SecretInput } from './SecretInput.js';
+
+const GITHUB_REPO_URL = 'https://github.com/rockbenben/minday';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -289,17 +293,6 @@ export function SettingsDrawer({
               未保存
             </Tag>
           )}
-          {stored?.authRequired && (
-            <Button
-              size="small"
-              icon={<LogoutOutlined />}
-              onClick={() => {
-                void api.logout().then(onLoggedOut);
-              }}
-            >
-              退出登录
-            </Button>
-          )}
           <Button
             type="primary"
             size="small"
@@ -334,7 +327,7 @@ export function SettingsDrawer({
                 type="info"
                 showIcon
                 title="当前为外部 Agent 托管模式（全功能托管）"
-                description="内置模型调用已关闭（零 API 额度消耗）。页面记录、手动整理与上方定时简报都会自动生成任务队列，外部助手可通过 MCP 或 HTTP 接口完成整理、简报与任务管理。"
+                description="内置模型调用已关闭（零 API 额度消耗）。页面记录、手动整理与下方定时简报都会自动生成任务队列，外部助手可通过 MCP 或 HTTP 接口完成整理、简报与任务管理。"
               />
             )}
           </div>
@@ -537,68 +530,66 @@ export function SettingsDrawer({
           <Divider className="!my-4" />
 
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-medium text-zinc-200">外部助手与快捷接入</div>
-                <div className="text-xs text-zinc-500">
-                  连接 Claude Code、Codex、OpenClaw 或快捷指令
-                </div>
+            <div>
+              <div className="text-sm font-medium text-zinc-200">外部助手与快捷接入</div>
+              <div className="text-xs text-zinc-500">
+                连接 Claude Code、Codex、OpenClaw 或快捷指令
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<RobotOutlined />}
+                onClick={(e) =>
+                  void copyText(agentPromptSnippet, '外部 Agent 接入指令', e.currentTarget)
+                }
+              >
+                复制接入指令
+              </Button>
+              <Button
+                size="small"
+                icon={<ApiOutlined />}
+                onClick={(e) =>
+                  void copyText(mcpConfigSnippet, 'MCP 配置 JSON', e.currentTarget)
+                }
+              >
+                复制 MCP 配置
+              </Button>
+              <Button
+                size="small"
+                icon={<DownloadOutlined />}
+                onClick={(e) =>
+                  void copyText(skillCmdSnippet, 'Skill 下载命令', e.currentTarget)
+                }
+              >
+                复制 Skill 命令
+              </Button>
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                onClick={(e) => void copyText(stored.apiToken, 'Token', e.currentTarget)}
+              >
+                复制 Token
+              </Button>
+              <Popconfirm
+                title="确认重置 Token？"
+                description="重置后旧 Token 会立即失效，已接入的外部助手与快捷指令需同步更新。"
+                okText="确认重置"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => void handleRotate()}
+              >
                 <Button
                   size="small"
-                  type="primary"
-                  ghost
-                  icon={<RobotOutlined />}
-                  onClick={(e) =>
-                    void copyText(agentPromptSnippet, '外部 Agent 接入指令', e.currentTarget)
-                  }
+                  danger
+                  icon={<ReloadOutlined />}
+                  loading={rotating}
                 >
-                  复制接入指令
+                  重置
                 </Button>
-                <Button
-                  size="small"
-                  icon={<ApiOutlined />}
-                  onClick={(e) =>
-                    void copyText(mcpConfigSnippet, 'MCP 配置 JSON', e.currentTarget)
-                  }
-                >
-                  复制 MCP 配置
-                </Button>
-                <Button
-                  size="small"
-                  icon={<DownloadOutlined />}
-                  onClick={(e) =>
-                    void copyText(skillCmdSnippet, 'Skill 下载命令', e.currentTarget)
-                  }
-                >
-                  复制 Skill 命令
-                </Button>
-                <Button
-                  size="small"
-                  icon={<CopyOutlined />}
-                  onClick={(e) => void copyText(stored.apiToken, 'Token', e.currentTarget)}
-                >
-                  复制 Token
-                </Button>
-                <Popconfirm
-                  title="确认重置 Token？"
-                  description="重置后旧 Token 会立即失效，已接入的外部助手与快捷指令需同步更新。"
-                  okText="确认重置"
-                  cancelText="取消"
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => void handleRotate()}
-                >
-                  <Button
-                    size="small"
-                    danger
-                    icon={<ReloadOutlined />}
-                    loading={rotating}
-                  >
-                    重置
-                  </Button>
-                </Popconfirm>
-              </div>
+              </Popconfirm>
             </div>
 
             <div>
@@ -727,6 +718,42 @@ export function SettingsDrawer({
                 },
               ]}
             />
+          </div>
+
+          <Divider className="!my-4" />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+            <div className="flex items-center gap-2">
+              <BrandMark size={16} />
+              <span className="text-xs font-medium text-zinc-300">minday</span>
+              <span className="text-[11px] text-zinc-500">开源自托管 AI 思考工作台</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <Button
+                type="text"
+                size="small"
+                icon={<GithubOutlined />}
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                GitHub 仓库
+              </Button>
+              {stored.authRequired && (
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<LogoutOutlined />}
+                  className="text-zinc-400 hover:text-rose-300"
+                  onClick={() => {
+                    void api.logout().then(onLoggedOut);
+                  }}
+                >
+                  退出登录
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}

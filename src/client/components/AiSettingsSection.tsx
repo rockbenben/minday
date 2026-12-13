@@ -357,8 +357,8 @@ export function AiSettingsSection({
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        <div className="sm:col-span-2">
+      <div className="flex flex-col sm:flex-row gap-2.5">
+        <div className="flex-1 min-w-0">
           <div className="mb-1 text-xs text-zinc-400">接口地址（Base URL 或完整端点）</div>
           <Input
             name="minday-ai-endpoint-url"
@@ -369,10 +369,9 @@ export function AiSettingsSection({
             onChange={(e) => handleBaseUrlChange(e.target.value)}
           />
         </div>
-        <div>
+        <div className="shrink-0">
           <div className="mb-1 text-xs text-zinc-400">接口协议</div>
           <Radio.Group
-            className="w-full"
             value={rec.protocol}
             onChange={(e) => handleProtocolChange(e.target.value as AiProtocol)}
             optionType="button"

@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Button, Empty, Tag } from 'antd';
+import { Button, Dropdown, Empty, Tag, type MenuProps } from 'antd';
 import {
   CheckOutlined,
   ClockCircleOutlined,
   CloseOutlined,
   DownOutlined,
   MessageOutlined,
+  MoreOutlined,
   RightOutlined,
   RollbackOutlined,
   SettingOutlined,
@@ -152,25 +153,70 @@ export function TaskList({
           )
         ) : (
           <>
-          <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-[#141417]">
+          <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-[#141417] overflow-hidden">
             {visibleActiveTasks.map((task) => {
               const expanded = expandedId === task.id;
               const overdue = Boolean(task.due_date && task.due_date < today);
+              const isToday = Boolean(task.due_date && task.due_date === today);
+              const moreBusy =
+                busyKey === `${task.id}:drop` || busyKey === `${task.id}:ignore`;
+              const moreItems: MenuProps['items'] = [
+                ...(onFollowUp
+                  ? [
+                      {
+                        key: 'followup',
+                        icon: <MessageOutlined />,
+                        label: '补充进度 / 改期',
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'drop',
+                  icon: <CloseOutlined />,
+                  label: '放弃任务',
+                  disabled: moreBusy,
+                },
+                {
+                  key: 'ignore',
+                  icon: <StopOutlined />,
+                  label: '标为误识别',
+                  disabled: moreBusy,
+                },
+              ];
               return (
-                <div key={task.id} className="group px-3.5 py-2.5">
+                <div
+                  key={task.id}
+                  className="group px-3.5 py-2.5 hover:bg-zinc-900/50 transition-colors"
+                >
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <div
-                      className="min-w-0 flex-1 cursor-pointer"
+                      className="min-w-0 flex-1 cursor-pointer flex items-center gap-2"
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={expanded}
                       onClick={() => setExpandedId(expanded ? null : task.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setExpandedId(expanded ? null : task.id);
+                        }
+                      }}
                     >
-                      <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] text-zinc-600 group-hover:text-zinc-400 shrink-0 transition-colors">
+                        {expanded ? <DownOutlined /> : <RightOutlined />}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <span className="text-sm text-zinc-200">{task.title}</span>
                         {task.due_date && (
                           <Tag
-                            color={overdue ? 'error' : 'default'}
+                            color={overdue ? 'error' : isToday ? 'warning' : 'default'}
                             className="!m-0 text-[11px]"
                           >
-                            {task.due_date}
+                            {overdue
+                              ? `已逾期 ${task.due_date}`
+                              : isToday
+                                ? '今天到期'
+                                : task.due_date}
                           </Tag>
                         )}
                         {task.mention_count >= 2 && (
@@ -200,26 +246,28 @@ export function TaskList({
                       >
                         推迟3天
                       </Button>
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<CloseOutlined />}
-                        loading={busyKey === `${task.id}:drop`}
-                        onClick={() => void run(task, 'drop')}
-                        className="text-zinc-500"
+                      <Dropdown
+                        trigger={['click']}
+                        menu={{
+                          items: moreItems,
+                          onClick: ({ key }) => {
+                            if (key === 'followup') {
+                              onFollowUp?.(task);
+                            } else {
+                              void run(task, key as TaskAction);
+                            }
+                          },
+                        }}
                       >
-                        放弃
-                      </Button>
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<StopOutlined />}
-                        loading={busyKey === `${task.id}:ignore`}
-                        onClick={() => void run(task, 'ignore')}
-                        className="text-zinc-500"
-                      >
-                        误识别
-                      </Button>
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<MoreOutlined />}
+                          loading={moreBusy}
+                          aria-label="更多操作"
+                          className="text-zinc-400 hover:text-zinc-100"
+                        />
+                      </Dropdown>
                     </div>
                   </div>
 
