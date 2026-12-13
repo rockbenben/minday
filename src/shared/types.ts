@@ -241,6 +241,11 @@ export const TaskStepActionSchema = z.object({
 });
 export type TaskStepActionPayload = z.infer<typeof TaskStepActionSchema>;
 
+export const TaskCategoryUpdateSchema = z.object({
+  category: TaskCategorySchema,
+});
+export type TaskCategoryUpdatePayload = z.infer<typeof TaskCategoryUpdateSchema>;
+
 export const TaskBreakdownResponseSchema = z.object({
   category: TaskCategorySchema.optional(),
   analysis: z.string().trim().min(1),

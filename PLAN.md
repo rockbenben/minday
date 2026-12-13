@@ -338,6 +338,7 @@ export const ReviewerResponseSchema = z.object({
 | `GET /api/logs?limit=50&offset=0&q=&from=&to=&status=` | Cookie 或 Bearer | 分页、关键词与日期/状态筛选原始记录流 |
 | `GET /api/dashboard` | Cookie 或 Bearer | 惰性唤醒过期 `snoozed` 后一次性返回 `daily_brief`、未读简报、焦点/打捞/活跃/归档任务及 `sync_state` |
 | `POST /api/tasks/:id/action` | Cookie 或 Bearer | 轻交互双写（`complete` / `snooze_3d` / `snooze_7d` / `drop` / `ignore` / `restore` / `focus` / `unfocus`） |
+| `POST /api/tasks/:id/category` | Cookie 或 Bearer | 一键切换任务分类双写（`action` / `reference` / `idea`，写 `quick_action` 纠偏留底并支持 5 秒撤销） |
 | `POST /api/tasks/:id/steps` | Cookie 或 Bearer | 子步骤双写：勾选/取消勾选步骤完成状态（`toggle`） |
 | `POST /api/tasks/:id/breakdown` | Cookie 或 Bearer | 触发单条 AI 任务化深度拆解（内置 API 直接写回 `analysis` + `steps`，外部 Agent 模式派发作业） |
 | `POST /api/sync` | Cookie | 跳过防抖立即整理，并把 `failed` 日志重新入队 |

@@ -16,9 +16,11 @@ import type {
   AuthUser,
   DashboardResponse,
   TaskAction,
+  TaskCategory,
   TaskItem,
   TaskStep,
 } from '../shared/types.js';
+import { CATEGORY_META } from './utils/taskMarkdown.js';
 
 const ACTION_LABEL: Record<TaskAction, string> = {
   complete: '已完成',
@@ -49,12 +51,23 @@ function Workbench() {
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
   const [logsRefreshSeq, setLogsRefreshSeq] = useState(0);
-  const [undoItem, setUndoItem] = useState<{
-    taskId: string;
-    title: string;
-    label: string;
-    undoAction: TaskAction;
-  } | null>(null);
+  const [undoItem, setUndoItem] = useState<
+    | {
+        kind: 'action';
+        taskId: string;
+        title: string;
+        label: string;
+        undoAction: TaskAction;
+      }
+    | {
+        kind: 'category';
+        taskId: string;
+        title: string;
+        label: string;
+        undoCategory: TaskCategory;
+      }
+    | null
+  >(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefillSeqRef = useRef(0);
   const [msgApi, contextHolder] = message.useMessage();
@@ -237,6 +250,7 @@ function Workbench() {
         const undoAction: TaskAction =
           action === 'focus' ? 'unfocus' : action === 'unfocus' ? 'focus' : 'restore';
         setUndoItem({
+          kind: 'action',
           taskId: task.id,
           title: task.title,
           label: ACTION_LABEL[action],
@@ -246,6 +260,26 @@ function Workbench() {
       } else {
         setUndoItem(null);
       }
+    } catch (err) {
+      msgApi.error((err as Error).message);
+    }
+  };
+
+  const handleChangeCategory = async (task: TaskItem, nextCategory: TaskCategory) => {
+    if (nextCategory === task.category) return;
+    const prevCategory = task.category;
+    try {
+      await api.setTaskCategory(task.id, nextCategory);
+      await fetchDashboard();
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      setUndoItem({
+        kind: 'category',
+        taskId: task.id,
+        title: task.title,
+        label: `已归入「${CATEGORY_META[nextCategory].label}」`,
+        undoCategory: prevCategory,
+      });
+      undoTimerRef.current = setTimeout(() => setUndoItem(null), 5000);
     } catch (err) {
       msgApi.error((err as Error).message);
     }
@@ -412,6 +446,7 @@ function Workbench() {
               onFollowUp={handleFollowUpTask}
               onToggleStep={handleToggleStep}
               onBreakdown={handleBreakdownTask}
+              onChangeCategory={handleChangeCategory}
               onCopied={handleCopiedMarkdown}
             />
 
@@ -436,6 +471,7 @@ function Workbench() {
               onFollowUp={handleFollowUpTask}
               onToggleStep={handleToggleStep}
               onBreakdown={handleBreakdownTask}
+              onChangeCategory={handleChangeCategory}
               onCopied={handleCopiedMarkdown}
             />
           </>
@@ -459,8 +495,11 @@ function Workbench() {
               }
               const target = undoItem;
               setUndoItem(null);
-              void api
-                .taskAction(target.taskId, target.undoAction)
+              const undoReq =
+                target.kind === 'category'
+                  ? api.setTaskCategory(target.taskId, target.undoCategory)
+                  : api.taskAction(target.taskId, target.undoAction);
+              void undoReq
                 .then(fetchDashboard)
                 .catch((err) => {
                   msgApi.error(`撤销失败：${(err as Error).message}`);

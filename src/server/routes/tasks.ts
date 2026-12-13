@@ -1,8 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import { TaskActionSchema, TaskStepActionSchema } from '../../shared/types.js';
+import {
+  TaskActionSchema,
+  TaskCategoryUpdateSchema,
+  TaskStepActionSchema,
+} from '../../shared/types.js';
 import { dispatchExternalAgentWebhook, enqueueAgentJob } from '../agentJobs.js';
-import { executeTaskAction, executeTaskStepAction } from '../agentService.js';
+import {
+  executeTaskAction,
+  executeTaskCategoryAction,
+  executeTaskStepAction,
+} from '../agentService.js';
 import { TaskNotFoundError, runTaskBreakdown } from '../ai/breakdown.js';
 import type { AiJobQueue } from '../ai/queue.js';
 import type { LlmCaller } from '../ai/reducer.js';
@@ -48,6 +56,36 @@ export function createTaskRoutes(
     }
 
     const result = executeTaskAction(db, taskId, parsed.data, {
+      userId: user.id,
+      tz: opts.tz,
+      events: opts.events,
+    });
+    if (!result) {
+      return c.json({ error: '任务不存在' }, 404);
+    }
+
+    return c.json(result);
+  });
+
+  app.post('/:id/category', async (c) => {
+    const user = getAuthUser(c);
+    const taskId = c.req.param('id').trim();
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json({ error: '请求体必须是 JSON 对象' }, 400);
+    }
+
+    const parsed = TaskCategoryUpdateSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: '分类必须是 action / reference / idea' }, 400);
+    }
+
+    const result = executeTaskCategoryAction(db, taskId, parsed.data.category, {
       userId: user.id,
       tz: opts.tz,
       events: opts.events,

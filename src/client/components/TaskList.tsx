@@ -14,6 +14,7 @@ import {
   SearchOutlined,
   SettingOutlined,
   StopOutlined,
+  TagOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import type {
@@ -27,6 +28,7 @@ import type {
 import { copyToClipboard } from '../utils/clipboard.js';
 import { NO_AUTOFILL_INPUT_PROPS } from '../utils/noAutofill.js';
 import { CATEGORY_META, formatTaskMarkdown } from '../utils/taskMarkdown.js';
+import { CategorySwitchTag } from './CategorySwitchTag.js';
 import { TaskDetailPanel } from './TaskDetailPanel.js';
 
 const ACTIVE_PREVIEW_LIMIT = 12;
@@ -52,6 +54,7 @@ export interface TaskListProps {
   onFollowUp?: (task: TaskItem) => void;
   onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
   onBreakdown?: (task: TaskItem) => Promise<void>;
+  onChangeCategory?: (task: TaskItem, category: TaskCategory) => Promise<void>;
   onCopied?: (ok: boolean) => void;
 }
 
@@ -87,6 +90,7 @@ export function TaskList({
   onFollowUp,
   onToggleStep,
   onBreakdown,
+  onChangeCategory,
   onCopied,
 }: TaskListProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -102,6 +106,16 @@ export function TaskList({
     setBusyKey(key);
     try {
       await onAction(task, action);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const runCategory = async (task: TaskItem, category: TaskCategory) => {
+    if (!onChangeCategory || busyKey?.startsWith(`${task.id}:`)) return;
+    setBusyKey(`${task.id}:category`);
+    try {
+      await onChangeCategory(task, category);
     } finally {
       setBusyKey(null);
     }
@@ -302,7 +316,20 @@ export function TaskList({
                   busyKey === `${task.id}:focus` ||
                   busyKey === `${task.id}:snooze_3d` ||
                   busyKey === `${task.id}:drop` ||
-                  busyKey === `${task.id}:ignore`;
+                  busyKey === `${task.id}:ignore` ||
+                  busyKey === `${task.id}:category`;
+
+                const categoryMenuItems: NonNullable<MenuProps['items']> = (
+                  ['action', 'reference', 'idea'] as const
+                ).map((cat) => ({
+                  key: `cat:${cat}`,
+                  label: CATEGORY_META[cat].label,
+                  icon: (
+                    <CheckOutlined
+                      className={cat === task.category ? 'text-emerald-400' : 'opacity-0'}
+                    />
+                  ),
+                }));
 
                 const moreItems: MenuProps['items'] = [
                   ...(onBreakdown
@@ -312,6 +339,17 @@ export function TaskList({
                           icon: <ThunderboltOutlined />,
                           label: hasBreakdown ? 'AI 重新拆解' : 'AI 拆解分析',
                           disabled: Boolean(breakingDownId),
+                        },
+                      ]
+                    : []),
+                  ...(onChangeCategory
+                    ? [
+                        {
+                          key: 'category_menu',
+                          icon: <TagOutlined />,
+                          label: '切换分类',
+                          disabled: taskBusy,
+                          children: categoryMenuItems,
                         },
                       ]
                     : []),
@@ -379,12 +417,15 @@ export function TaskList({
                           <div className="flex flex-wrap items-center gap-2 min-w-0">
                             <span className="text-sm text-zinc-200">{task.title}</span>
                             {task.category !== 'action' && (
-                              <Tag
-                                color={CATEGORY_META[task.category].tagColor}
-                                className="!m-0 text-[11px]"
-                              >
-                                {CATEGORY_META[task.category].shortLabel}
-                              </Tag>
+                              <CategorySwitchTag
+                                category={task.category}
+                                disabled={taskBusy}
+                                onChange={
+                                  onChangeCategory
+                                    ? (next) => void runCategory(task, next)
+                                    : undefined
+                                }
+                              />
                             )}
                             {totalSteps > 0 && (
                               <Tag
@@ -454,6 +495,11 @@ export function TaskList({
                             onClick: ({ key, domEvent }) => {
                               if (key === 'breakdown') {
                                 void handleBreakdownClick(task);
+                              } else if (key.startsWith('cat:')) {
+                                const nextCat = key.slice(4) as TaskCategory;
+                                if (nextCat !== task.category) {
+                                  void runCategory(task, nextCat);
+                                }
                               } else if (key === 'copy_md') {
                                 const anchor =
                                   domEvent.currentTarget instanceof HTMLElement
@@ -492,6 +538,7 @@ export function TaskList({
                         onFollowUp={onFollowUp}
                         onToggleStep={onToggleStep}
                         onBreakdown={onBreakdown ? handleBreakdownClick : undefined}
+                        onChangeCategory={onChangeCategory ? runCategory : undefined}
                         onCopied={onCopied}
                       />
                     )}

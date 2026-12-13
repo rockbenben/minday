@@ -6,6 +6,7 @@ import {
   AgentSafeSettingsUpdateSchema,
   DateStrSchema,
   TaskActionSchema,
+  TaskCategorySchema,
   TaskStepActionSchema,
 } from '../../shared/types.js';
 import {
@@ -20,6 +21,7 @@ import {
   buildAgentGuideMarkdown,
   createLogEntry,
   executeTaskAction,
+  executeTaskCategoryAction,
   executeTaskStepAction,
   getAgentContextData,
   getSafeAgentSettings,
@@ -258,6 +260,18 @@ const MCP_TOOLS: McpToolDef[] = [
         action: { type: 'string', enum: ['complete', 'snooze_3d', 'snooze_7d', 'drop', 'ignore', 'restore', 'focus', 'unfocus'] },
       },
       required: ['task_id', 'action'],
+    },
+  },
+  {
+    name: 'minday_task_category',
+    description: 'Switch a task card category deterministically (action, reference, idea) with dual-write audit logging.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: 'Task ID e.g. t_101' },
+        category: { type: 'string', enum: ['action', 'reference', 'idea'] },
+      },
+      required: ['task_id', 'category'],
     },
   },
   {
@@ -559,6 +573,20 @@ export function createMcpRoutes(
         const actionParsed = TaskActionSchema.safeParse(args.action);
         if (!actionParsed.success) return toolErr('不支持的任务动作');
         const res = executeTaskAction(db, taskId, actionParsed.data, {
+          userId,
+          tz: opts.tz,
+          events: opts.events,
+        });
+        if (!res) return toolErr(`任务 ${taskId} 不存在`);
+        return toolOk({ ok: true, ...res });
+      }
+
+      case 'minday_task_category': {
+        const taskId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
+        if (!taskId) return toolErr('task_id 不能为空');
+        const catParsed = TaskCategorySchema.safeParse(args.category);
+        if (!catParsed.success) return toolErr('分类必须是 action / reference / idea');
+        const res = executeTaskCategoryAction(db, taskId, catParsed.data, {
           userId,
           tz: opts.tz,
           events: opts.events,

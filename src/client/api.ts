@@ -16,6 +16,7 @@ import type {
   SettingsResponse,
   SettingsUpdatePayload,
   TaskAction,
+  TaskCategory,
   TaskItem,
   TaskStepActionPayload,
   UserRole,
@@ -155,6 +156,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
+
+  setTaskCategory: (taskId: string, category: TaskCategory) =>
+    request<{ task: TaskItem; log_id: number; changed: boolean }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/category`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ category }),
+      },
+    ),
 
   taskStepAction: (taskId: string, payload: TaskStepActionPayload) =>
     request<{ task: TaskItem; log_id: number }>(

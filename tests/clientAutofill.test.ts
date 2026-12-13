@@ -375,6 +375,7 @@ describe('client autofill protection', () => {
         onFollowUp: () => undefined,
         onToggleStep: async () => undefined,
         onBreakdown: async () => undefined,
+        onChangeCategory: async () => undefined,
       }),
     );
     expect(detailHtml).toContain('AI 切入分析');
@@ -382,6 +383,23 @@ describe('client autofill protection', () => {
     expect(detailHtml).not.toContain('拎出今天做');
     expect(detailHtml).toContain('复制方案');
     expect(detailHtml).toContain('AI 重新拆解');
+    expect(detailHtml).toContain('切换分类（当前：行动与项目）');
+    expect(detailHtml).toContain('行动与项目');
+
+    const interactiveListHtml = renderToStaticMarkup(
+      React.createElement(TaskList, {
+        today: '2026-12-13',
+        activeTasks: [ideaTask],
+        snoozedTasks: [],
+        archivedTasks: [],
+        hasFocusTasks: false,
+        hasAnyTasks: true,
+        onAction: async () => undefined,
+        onChangeCategory: async () => undefined,
+      }),
+    );
+    expect(interactiveListHtml).toContain('切换分类（当前：想法与心得）');
+    expect(interactiveListHtml).toContain('想法/心得');
 
     const md = formatTaskMarkdown(baseTask);
     expect(md).toContain('# 今天要提交周报');

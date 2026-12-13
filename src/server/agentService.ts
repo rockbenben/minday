@@ -7,6 +7,7 @@ import {
   type RawLogItem,
   type ReviewItem,
   type TaskAction,
+  type TaskCategory,
   type TaskItem,
   type TaskStatus,
   type TaskStepActionPayload,
@@ -46,6 +47,7 @@ import {
   demoteExcessFocusTasks,
   getTaskById,
   hydrateTaskRow,
+  normalizeCategory,
   parseTaskSteps,
 } from './taskUtils.js';
 import { addDaysToDateStr, buildLogTimeAnchors, getTimeContext } from './time.js';
@@ -66,7 +68,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 ### 方式 A：Streamable HTTP MCP（推荐，即插即用）
 - Endpoint：\`POST ${cleanBase}/api/mcp\`
 - Header：\`Authorization: Bearer <api_token>\`
-- 暴露工具：\`minday_get_guide\`、\`minday_get_jobs\`、\`minday_claim_job\`、\`minday_complete_job\`、\`minday_fail_job\`、\`minday_get_context\`、\`minday_add_log\`、\`minday_search_logs\`、\`minday_apply_patch\`、\`minday_publish_review\`、\`minday_task_action\`、\`minday_task_step\`、\`minday_mark_review_read\`、\`minday_list_reviews\`、\`minday_list_memories\`、\`minday_manage_memory\`、\`minday_get_settings\`、\`minday_update_settings\`。
+- 暴露工具：\`minday_get_guide\`、\`minday_get_jobs\`、\`minday_claim_job\`、\`minday_complete_job\`、\`minday_fail_job\`、\`minday_get_context\`、\`minday_add_log\`、\`minday_search_logs\`、\`minday_apply_patch\`、\`minday_publish_review\`、\`minday_task_action\`、\`minday_task_category\`、\`minday_task_step\`、\`minday_mark_review_read\`、\`minday_list_reviews\`、\`minday_list_memories\`、\`minday_manage_memory\`、\`minday_get_settings\`、\`minday_update_settings\`。
 
 ### 方式 B：REST API
 1. \`GET /api/agent/jobs\`：检查是否有待处理作业（\`pending_logs_count\` 与 \`jobs\` 队列，无活可直接退出省额度）。
@@ -75,7 +77,7 @@ export function buildAgentGuideMarkdown(baseUrl: string): string {
 4. \`POST /api/agent/patch\`：提交 Patch Ops（支持 \`source_log_id\` 可选用于直接操作；\`create\`/\`update\` 支持 \`category\`（\`action | reference | idea\`）、\`analysis\` 与 \`steps\`（最多 10 条卡内可勾选步骤清单）；**一主题一主卡，禁止把一条心得/多要点输入拆成多张平级任务卡**；\`create\` 支持 \`is_focus: true\`；\`daily_focus_ids: []\` 清空焦点；传 \`job_id\` 可同步核销作业）。
 5. \`POST /api/agent/review\`：向 Web 页面顶部简报卡写入回顾（\`review_type\`: \`morning | evening | salvage | summary\`）。
 6. \`POST /api/logs\` & \`GET /api/logs\`：写入新记录或分页检索不可变原始记录流（支持 \`from\`, \`to\`, \`status\`, \`q\`, \`limit\`, \`offset\`）。
-7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore | focus | unfocus\`）。
+7. \`POST /api/tasks/:id/action\`：执行确定性双写轻交互（\`complete | snooze_3d | snooze_7d | drop | ignore | restore | focus | unfocus\`）；\`POST /api/tasks/:id/category\`：双写切换任务分类（\`action | reference | idea\`）。
 8. \`POST /api/tasks/:id/steps\`：子步骤双写勾选（\`{ action: "toggle", step_id, done? }\`）；\`POST /api/tasks/:id/breakdown\` 触发单条 AI 卡内深度拆解。
 9. \`GET /api/agent/memories\` / \`POST /api/agent/memories/:id/archive|restore\`：管理个人背景记忆。
 10. \`GET / PUT /api/agent/settings\`：查看与调整非密钥调度配置（\`aiMode\`, \`aiConfigSource\`, \`cronMorning\`, \`cronEvening\`, \`cronSalvage\`, \`publicUrl\`；将某项 Cron 设为空字符串 \`""\` 可关闭该定时简报）。
@@ -666,6 +668,66 @@ export function executeTaskAction(
   return {
     task: updated,
     log_id: logId,
+  };
+}
+
+const CATEGORY_ZH_LABEL: Record<TaskCategory, string> = {
+  action: '行动与项目',
+  reference: '学习与资料',
+  idea: '想法与心得',
+};
+
+export function executeTaskCategoryAction(
+  db: DatabaseSync,
+  taskId: string,
+  category: TaskCategory,
+  opts: { userId?: number; tz?: string; events?: EventHub } = {},
+): { task: TaskItem; log_id: number; changed: boolean } | null {
+  const userId = opts.userId ?? DEFAULT_USER_ID;
+  const existing = db
+    .prepare('SELECT id, title, category FROM tasks WHERE id = ? AND user_id = ?')
+    .get(taskId, userId) as { id: string; title: string; category: string } | undefined;
+
+  if (!existing) return null;
+
+  const prevCategory = normalizeCategory(existing.category);
+  if (prevCategory === category) {
+    return {
+      task: getTaskById(db, taskId, userId)!,
+      log_id: 0,
+      changed: false,
+    };
+  }
+
+  const timeCtx = getTimeContext(opts.tz);
+  const logContent = `[纠偏] 调整分类（${existing.title}）：${CATEGORY_ZH_LABEL[prevCategory]} → ${CATEGORY_ZH_LABEL[category]}`;
+  let logId = 0;
+
+  inTransaction(db, () => {
+    db.prepare(
+      `UPDATE tasks
+       SET category = ?,
+           updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+    ).run(category, timeCtx.iso, taskId, userId);
+
+    const logRes = db
+      .prepare(
+        `INSERT INTO raw_logs (user_id, content, source, process_status, ai_summary, error_detail, created_at)
+         VALUES (?, ?, 'quick_action', 'skipped', '分类纠偏双写', NULL, ?)`,
+      )
+      .run(userId, logContent, timeCtx.iso);
+    logId = Number(logRes.lastInsertRowid);
+  });
+
+  const updated = getTaskById(db, taskId, userId)!;
+  opts.events?.emit(userId, 'logs', { logId });
+  opts.events?.emit(userId, 'dashboard');
+
+  return {
+    task: updated,
+    log_id: logId,
+    changed: true,
   };
 }
 

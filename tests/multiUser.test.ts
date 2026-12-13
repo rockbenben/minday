@@ -619,6 +619,15 @@ describe('Multi-user support, data isolation, and dual-layer AI config', () => {
     ).toBe(404);
     expect(
       (
+        await ctx.app.request(`http://127.0.0.1:3000/api/tasks/${adminTaskId}/category`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: aliceCookie },
+          body: JSON.stringify({ category: 'idea' }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
         await ctx.app.request(`http://127.0.0.1:3000/api/tasks/${adminTaskId}/breakdown`, {
           method: 'POST',
           headers: { cookie: aliceCookie },
@@ -675,9 +684,88 @@ describe('Multi-user support, data isolation, and dual-layer AI config', () => {
       await ctx.app.request('http://127.0.0.1:3000/api/dashboard', {
         headers: { cookie: adminCookie },
       })
-    ).json()) as { active_tasks: Array<{ id: string; status: string }> };
+    ).json()) as { active_tasks: Array<{ id: string; status: string; category: string }> };
     expect(adminDashAfter.active_tasks).toHaveLength(1);
     expect(adminDashAfter.active_tasks[0]!.id).toBe(adminTaskId);
+
+    // Admin can switch category with dual-write audit log + idempotent same-category no-op + MCP tool
+    const badCat = await ctx.app.request(
+      `http://127.0.0.1:3000/api/tasks/${adminTaskId}/category`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ category: 'bogus' }),
+      },
+    );
+    expect(badCat.status).toBe(400);
+
+    const catSwitch = await ctx.app.request(
+      `http://127.0.0.1:3000/api/tasks/${adminTaskId}/category`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ category: 'reference' }),
+      },
+    );
+    expect(catSwitch.status).toBe(200);
+    const catSwitchJson = (await catSwitch.json()) as {
+      task: { category: string };
+      log_id: number;
+      changed: boolean;
+    };
+    expect(catSwitchJson.changed).toBe(true);
+    expect(catSwitchJson.task.category).toBe('reference');
+    expect(catSwitchJson.log_id).toBeGreaterThan(0);
+
+    const auditLog = ctx.db
+      .prepare('SELECT content, source, process_status FROM raw_logs WHERE id = ?')
+      .get(catSwitchJson.log_id) as {
+      content: string;
+      source: string;
+      process_status: string;
+    };
+    expect(auditLog.source).toBe('quick_action');
+    expect(auditLog.process_status).toBe('skipped');
+    expect(auditLog.content).toContain('调整分类');
+    expect(auditLog.content).toContain('行动与项目 → 学习与资料');
+
+    // Repeating same category is a no-op without writing extra audit log
+    const sameCat = await ctx.app.request(
+      `http://127.0.0.1:3000/api/tasks/${adminTaskId}/category`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ category: 'reference' }),
+      },
+    );
+    expect(sameCat.status).toBe(200);
+    const sameCatJson = (await sameCat.json()) as { changed: boolean; log_id: number };
+    expect(sameCatJson.changed).toBe(false);
+    expect(sameCatJson.log_id).toBe(0);
+
+    // MCP minday_task_category switches it back to 'action'
+    const mcpCat = await ctx.app.request('http://127.0.0.1:3000/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'minday_task_category',
+          arguments: { task_id: adminTaskId, category: 'action' },
+        },
+      }),
+    });
+    expect(mcpCat.status).toBe(200);
+    const mcpCatJson = (await mcpCat.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(mcpCatJson.result.isError).not.toBe(true);
+    expect(JSON.parse(mcpCatJson.result.content[0]!.text).task.category).toBe('action');
 
     ctx.db.close();
   });

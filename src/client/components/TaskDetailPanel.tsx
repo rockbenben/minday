@@ -8,10 +8,16 @@ import {
   RollbackOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import type { TaskAction, TaskItem, TaskStep } from '../../shared/types.js';
+import type {
+  TaskAction,
+  TaskCategory,
+  TaskItem,
+  TaskStep,
+} from '../../shared/types.js';
 import { copyToClipboard } from '../utils/clipboard.js';
 import { renderTextWithLinks } from '../utils/renderTextWithLinks.js';
 import { formatTaskMarkdown } from '../utils/taskMarkdown.js';
+import { CategorySwitchTag } from './CategorySwitchTag.js';
 
 export interface TaskDetailPanelProps {
   task: TaskItem;
@@ -23,6 +29,7 @@ export interface TaskDetailPanelProps {
   onFollowUp?: (task: TaskItem) => void;
   onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
   onBreakdown?: (task: TaskItem) => Promise<void>;
+  onChangeCategory?: (task: TaskItem, category: TaskCategory) => Promise<void>;
   onCopied?: (ok: boolean) => void;
 }
 
@@ -36,6 +43,7 @@ export function TaskDetailPanel({
   onFollowUp,
   onToggleStep,
   onBreakdown,
+  onChangeCategory,
   onCopied,
 }: TaskDetailPanelProps) {
   const [stepBusyId, setStepBusyId] = useState<string | null>(null);
@@ -147,6 +155,18 @@ export function TaskDetailPanel({
       )}
 
       <div className="flex flex-wrap items-center gap-3 pt-0.5">
+        <div className="inline-flex items-center gap-1.5">
+          <span className="text-[11px] text-zinc-500">分类</span>
+          <CategorySwitchTag
+            showActionLabel
+            category={task.category}
+            onChange={
+              onChangeCategory
+                ? (next) => void onChangeCategory(task, next)
+                : undefined
+            }
+          />
+        </div>
         {onBreakdown && (
           <Button
             size="small"
