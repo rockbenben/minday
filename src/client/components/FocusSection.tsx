@@ -175,17 +175,15 @@ export function FocusSection({
                       <span className="text-sm font-medium text-zinc-100">
                         {task.title}
                       </span>
-                      {task.category !== 'action' && (
-                        <CategorySwitchTag
-                          category={task.category}
-                          disabled={taskBusy}
-                          onChange={
-                            onChangeCategory
-                              ? (next) => void runCategory(task, next)
-                              : undefined
-                          }
-                        />
-                      )}
+                      <CategorySwitchTag
+                        category={task.category}
+                        disabled={taskBusy}
+                        onChange={
+                          onChangeCategory
+                            ? (next) => void runCategory(task, next)
+                            : undefined
+                        }
+                      />
                       {totalSteps > 0 && (
                         <Tag
                           color={doneSteps === totalSteps ? 'success' : 'default'}

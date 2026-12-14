@@ -386,10 +386,20 @@ describe('client autofill protection', () => {
     expect(detailHtml).toContain('切换分类（当前：行动与项目）');
     expect(detailHtml).toContain('行动与项目');
 
+    const referenceTask: TaskItem = {
+      ...baseTask,
+      id: 't_ref_1',
+      title: 'TS 5.8 发布说明',
+      category: 'reference',
+      analysis: '',
+      steps: [],
+      due_date: null,
+    };
+
     const interactiveListHtml = renderToStaticMarkup(
       React.createElement(TaskList, {
         today: '2026-12-13',
-        activeTasks: [ideaTask],
+        activeTasks: [baseTask, referenceTask, ideaTask],
         snoozedTasks: [],
         archivedTasks: [],
         hasFocusTasks: false,
@@ -398,6 +408,10 @@ describe('client autofill protection', () => {
         onChangeCategory: async () => undefined,
       }),
     );
+    expect(interactiveListHtml).toContain('切换分类（当前：行动与项目）');
+    expect(interactiveListHtml).toContain('>行动<');
+    expect(interactiveListHtml).toContain('切换分类（当前：学习与资料）');
+    expect(interactiveListHtml).toContain('学习/资料');
     expect(interactiveListHtml).toContain('切换分类（当前：想法与心得）');
     expect(interactiveListHtml).toContain('想法/心得');
 
@@ -413,14 +427,18 @@ describe('client autofill protection', () => {
         today: '2026-12-13',
         dailyBrief: '今天优先推进关键项。',
         dailyBriefAt: '2026-12-13T09:00:00+08:00',
-        tasks: [ideaTask],
+        tasks: [baseTask, ideaTask],
         onAction: async () => undefined,
         onFollowUp: () => undefined,
+        onChangeCategory: async () => undefined,
       }),
     );
     expect(focusCardHtml).toContain('AIE 2026 参会心得');
     expect(focusCardHtml).toContain('补充/细化');
     expect(focusCardHtml).not.toContain('衍生自');
+    expect(focusCardHtml).toContain('切换分类（当前：行动与项目）');
+    expect(focusCardHtml).toContain('>行动<');
+    expect(focusCardHtml).toContain('切换分类（当前：想法与心得）');
 
     const linkHtml = renderToStaticMarkup(
       React.createElement(

@@ -18,7 +18,7 @@ export function CategorySwitchTag({
   showActionLabel = false,
   onChange,
 }: CategorySwitchTagProps) {
-  const meta = CATEGORY_META[category];
+  const meta = CATEGORY_META[category] ?? CATEGORY_META.action;
   const labelText = showActionLabel ? meta.label : meta.shortLabel;
 
   const tagNode = (

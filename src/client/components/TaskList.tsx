@@ -416,17 +416,15 @@ export function TaskList({
                           </span>
                           <div className="flex flex-wrap items-center gap-2 min-w-0">
                             <span className="text-sm text-zinc-200">{task.title}</span>
-                            {task.category !== 'action' && (
-                              <CategorySwitchTag
-                                category={task.category}
-                                disabled={taskBusy}
-                                onChange={
-                                  onChangeCategory
-                                    ? (next) => void runCategory(task, next)
-                                    : undefined
-                                }
-                              />
-                            )}
+                            <CategorySwitchTag
+                              category={task.category}
+                              disabled={taskBusy}
+                              onChange={
+                                onChangeCategory
+                                  ? (next) => void runCategory(task, next)
+                                  : undefined
+                              }
+                            />
                             {totalSteps > 0 && (
                               <Tag
                                 color={doneSteps === totalSteps ? 'success' : 'default'}
