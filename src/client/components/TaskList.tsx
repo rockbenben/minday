@@ -532,6 +532,7 @@ export function TaskList({
                         focusActionLoading={busyKey === `${task.id}:focus`}
                         breakingDown={isBreakingDown}
                         breakdownDisabled={Boolean(breakingDownId)}
+                        categoryDisabled={taskBusy}
                         onAction={run}
                         onFollowUp={onFollowUp}
                         onToggleStep={onToggleStep}

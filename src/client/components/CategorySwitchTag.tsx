@@ -25,8 +25,10 @@ export function CategorySwitchTag({
     <Tag
       color={meta.tagColor}
       className={`!m-0 text-[11px]${
-        onChange && !disabled
-          ? ' cursor-pointer hover:opacity-85 transition-opacity select-none'
+        onChange
+          ? disabled
+            ? ' opacity-60 cursor-not-allowed select-none'
+            : ' cursor-pointer hover:opacity-85 transition-opacity select-none'
           : ''
       }`}
     >
@@ -34,8 +36,20 @@ export function CategorySwitchTag({
     </Tag>
   );
 
-  if (!onChange || disabled) {
+  if (!onChange) {
     return tagNode;
+  }
+
+  if (disabled) {
+    return (
+      <span
+        className="inline-flex items-center"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        {tagNode}
+      </span>
+    );
   }
 
   const menuItems: MenuProps['items'] = CATEGORY_ORDER.map((cat) => ({

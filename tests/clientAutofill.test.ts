@@ -6,6 +6,7 @@ import { ConfigProvider } from 'antd';
 import { describe, expect, it } from 'vitest';
 import { AiSettingsSection } from '../src/client/components/AiSettingsSection.js';
 import { CaptureBox } from '../src/client/components/CaptureBox.js';
+import { CategorySwitchTag } from '../src/client/components/CategorySwitchTag.js';
 import { FocusSection } from '../src/client/components/FocusSection.js';
 import { LoginView } from '../src/client/components/LoginView.js';
 import { ScheduleSettingsSection } from '../src/client/components/ScheduleSettingsSection.js';
@@ -440,6 +441,44 @@ describe('client autofill protection', () => {
     expect(focusCardHtml).toContain('>行动<');
     expect(focusCardHtml).toContain('切换分类（当前：想法与心得）');
 
+    const zombieCategoryHtml = renderToStaticMarkup(
+      React.createElement(ZombieSection, {
+        tasks: [
+          { ...baseTask, zombie_reason: '长期未推进' },
+          { ...referenceTask, zombie_reason: '课程链接搁置' },
+        ],
+        onAction: async () => undefined,
+        onChangeCategory: async () => undefined,
+      }),
+    );
+    expect(zombieCategoryHtml).toContain('切换分类（当前：行动与项目）');
+    expect(zombieCategoryHtml).toContain('>行动<');
+    expect(zombieCategoryHtml).toContain('切换分类（当前：学习与资料）');
+    expect(zombieCategoryHtml).toContain('学习/资料');
+
+    const disabledCategoryTagHtml = renderToStaticMarkup(
+      React.createElement(CategorySwitchTag, {
+        category: 'action',
+        disabled: true,
+        onChange: () => undefined,
+      }),
+    );
+    expect(disabledCategoryTagHtml).toContain('opacity-60');
+    expect(disabledCategoryTagHtml).toContain('cursor-not-allowed');
+    expect(disabledCategoryTagHtml).not.toContain('<button');
+
+    const busyDetailHtml = renderToStaticMarkup(
+      React.createElement(TaskDetailPanel, {
+        task: baseTask,
+        isFocus: false,
+        categoryDisabled: true,
+        onAction: async () => undefined,
+        onChangeCategory: async () => undefined,
+      }),
+    );
+    expect(busyDetailHtml).toContain('opacity-60');
+    expect(busyDetailHtml).not.toContain('切换分类（当前：行动与项目）');
+
     const linkHtml = renderToStaticMarkup(
       React.createElement(
         'div',
@@ -608,6 +647,8 @@ describe('client autofill protection', () => {
     expect(appSource).toContain("input={{ autoComplete: 'off' }}");
     expect(appSource).toContain('breakingDownRef');
     expect(appSource).toMatch(/onClick=\{\(\)\s*=>\s*\{\s*if\s*\(undoTimerRef\.current\)/s);
+    expect(appSource).toMatch(/if\s*\(!res\.changed\)\s*return;/);
+    expect(appSource).toMatch(/<ZombieSection[\s\S]*?onChangeCategory=\{handleChangeCategory\}/);
 
     const logDrawerSource = fs.readFileSync(
       path.join(CLIENT_DIR, 'components/LogDrawer.tsx'),

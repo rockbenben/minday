@@ -346,6 +346,7 @@ export function FocusSection({
                   focusActionLoading={busyKey === `${task.id}:unfocus`}
                   breakingDown={isBreakingDown}
                   breakdownDisabled={Boolean(breakingDownId)}
+                  categoryDisabled={taskBusy}
                   onAction={run}
                   onFollowUp={onFollowUp}
                   onToggleStep={onToggleStep}

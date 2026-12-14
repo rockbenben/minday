@@ -25,6 +25,7 @@ export interface TaskDetailPanelProps {
   focusActionLoading?: boolean;
   breakingDown?: boolean;
   breakdownDisabled?: boolean;
+  categoryDisabled?: boolean;
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onFollowUp?: (task: TaskItem) => void;
   onToggleStep?: (task: TaskItem, step: TaskStep) => Promise<void>;
@@ -39,6 +40,7 @@ export function TaskDetailPanel({
   focusActionLoading,
   breakingDown,
   breakdownDisabled,
+  categoryDisabled,
   onAction,
   onFollowUp,
   onToggleStep,
@@ -160,6 +162,7 @@ export function TaskDetailPanel({
           <CategorySwitchTag
             showActionLabel
             category={task.category}
+            disabled={categoryDisabled}
             onChange={
               onChangeCategory
                 ? (next) => void onChangeCategory(task, next)

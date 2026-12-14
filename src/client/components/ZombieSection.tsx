@@ -6,15 +6,22 @@ import {
   CloseOutlined,
   MessageOutlined,
 } from '@ant-design/icons';
-import type { TaskAction, TaskItem } from '../../shared/types.js';
+import type { TaskAction, TaskCategory, TaskItem } from '../../shared/types.js';
+import { CategorySwitchTag } from './CategorySwitchTag.js';
 
 interface ZombieSectionProps {
   tasks: TaskItem[];
   onAction: (task: TaskItem, action: TaskAction) => Promise<void>;
   onFollowUp?: (task: TaskItem) => void;
+  onChangeCategory?: (task: TaskItem, category: TaskCategory) => Promise<void>;
 }
 
-export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProps) {
+export function ZombieSection({
+  tasks,
+  onAction,
+  onFollowUp,
+  onChangeCategory,
+}: ZombieSectionProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   if (tasks.length === 0) return null;
@@ -25,6 +32,16 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
     setBusyKey(key);
     try {
       await onAction(task, action);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const runCategory = async (task: TaskItem, category: TaskCategory) => {
+    if (!onChangeCategory || busyKey?.startsWith(`${task.id}:`)) return;
+    setBusyKey(`${task.id}:category`);
+    try {
+      await onChangeCategory(task, category);
     } finally {
       setBusyKey(null);
     }
@@ -51,6 +68,15 @@ export function ZombieSection({ tasks, onAction, onFollowUp }: ZombieSectionProp
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium text-zinc-100">{task.title}</span>
+                  <CategorySwitchTag
+                    category={task.category}
+                    disabled={taskBusy}
+                    onChange={
+                      onChangeCategory
+                        ? (next) => void runCategory(task, next)
+                        : undefined
+                    }
+                  />
                   {task.mention_count >= 2 && (
                     <Tag color="warning" className="!m-0 text-[11px]">
                       提及 {task.mention_count} 次

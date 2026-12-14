@@ -269,8 +269,9 @@ function Workbench() {
     if (nextCategory === task.category) return;
     const prevCategory = task.category;
     try {
-      await api.setTaskCategory(task.id, nextCategory);
+      const res = await api.setTaskCategory(task.id, nextCategory);
       await fetchDashboard();
+      if (!res.changed) return;
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
       setUndoItem({
         kind: 'category',
@@ -454,6 +455,7 @@ function Workbench() {
               tasks={dashboard.zombie_tasks}
               onAction={handleTaskAction}
               onFollowUp={handleFollowUpTask}
+              onChangeCategory={handleChangeCategory}
             />
 
             <TaskList
