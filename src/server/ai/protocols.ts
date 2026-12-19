@@ -49,15 +49,13 @@ function resolveThinkingBody(endpoint: AiEndpoint): Record<string, unknown> {
   if (endpoint.thinking === 'auto') {
     return {};
   }
-  if (endpoint.thinkingParams && Object.keys(endpoint.thinkingParams).length > 0) {
-    return endpoint.thinkingParams;
-  }
   const reconciled = reconcileThinking(
     endpoint.baseUrl,
     endpoint.model,
     endpoint.thinking,
     true,
     endpoint.protocol,
+    endpoint.thinkingParams,
   );
   return reconciled.thinkingParams ?? {};
 }
@@ -67,22 +65,19 @@ function anthropicMaxTokens(
   thinking: Record<string, unknown>,
   requested: number,
 ): number {
-  const thinkingObj = thinking.thinking as { type?: unknown; budget_tokens?: unknown } | undefined;
+  const thinkingObj = thinking.thinking as { type?: unknown } | undefined;
   const spec =
     thinkingObj?.type !== 'disabled'
       ? resolveThinkingSpec(endpoint.baseUrl, endpoint.model, 'anthropic')
       : undefined;
   const mayThink =
-    typeof thinkingObj?.budget_tokens === 'number' ||
     thinkingObj?.type === 'adaptive' ||
     thinkingObj?.type === 'enabled' ||
     thinkingObj?.type === 'between_tools' ||
     endpoint.thinking === 'auto' ||
     Boolean(spec?.supported && !spec.canDisable);
   if (!mayThink) return requested;
-  const budgetFloor =
-    typeof thinkingObj?.budget_tokens === 'number' ? thinkingObj.budget_tokens + 4096 : 0;
-  return Math.max(requested, 16384, budgetFloor);
+  return Math.max(requested, 16384);
 }
 
 function extractOpenAiContent(data: Record<string, unknown>): string {

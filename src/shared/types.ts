@@ -253,7 +253,8 @@ export const TaskBreakdownResponseSchema = z.object({
 });
 export type TaskBreakdownResponse = z.infer<typeof TaskBreakdownResponseSchema>;
 
-export type AiThinkingLevel = 'auto' | 'off' | 'low' | 'medium' | 'high';
+export const AI_THINKING_LEVELS = ['auto', 'off', 'on', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type AiThinkingLevel = typeof AI_THINKING_LEVELS[number];
 export type AiProtocol = 'openai' | 'anthropic';
 
 export const UserRoleSchema = z.enum(['admin', 'user']);

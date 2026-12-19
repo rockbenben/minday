@@ -1,10 +1,16 @@
 import {
   PROVIDER_CATALOG,
   findProvider,
+  catalogBaseUrl,
+  catalogThinkingPayloadEquals,
+  findCatalogEndpointMatch,
+  findCatalogProviderByEndpoint,
+  findCatalogThinkingPolicy,
   type CatalogEndpoint,
   type CatalogModel,
   type CatalogProvider,
 } from './providerCatalog.generated.js';
+import { AI_THINKING_LEVELS } from './types.js';
 import type {
   AiConfigStore,
   AiEndpoint,
@@ -88,14 +94,24 @@ export function normUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
-export function stripEndpointAction(url: string): string {
-  return normUrl(url).replace(/\/(chat\/completions|messages)$/i, '');
+function endpointIdentity(value: string): string | undefined {
+  const officialShape = catalogBaseUrl(value);
+  if (officialShape) return officialShape;
+  // Saved custom gateways may be HTTP or use a query. Preserve those distinctions
+  // when restoring settings; none of them grants an official provider policy.
+  try {
+    const url = new URL(value.trim());
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined;
+    return url.origin + url.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|messages)$/, '')
+      + url.search + url.hash;
+  } catch {
+    return undefined;
+  }
 }
 
 export function sameEndpoint(a: string, b: string): boolean {
-  const sa = stripEndpointAction(a).toLowerCase();
-  const sb = stripEndpointAction(b).toLowerCase();
-  return sa !== '' && sa === sb;
+  const left = endpointIdentity(a);
+  return left !== undefined && left === endpointIdentity(b);
 }
 
 export function customEndpointId(baseUrl: string): string {
@@ -141,11 +157,9 @@ function toPreset(
 
 const GOOGLE_KEY = 'gemini-openai';
 const googleProvider = findProvider(GOOGLE_KEY);
-if (!googleProvider || googleProvider.protocol !== 'openai' || googleProvider.endpoints.length === 0) {
-  throw new Error(`providerCatalog 缺少 ${GOOGLE_KEY} 兼容行，请检查上游 sync-provider-catalog.ts`);
-}
-
-const googlePreset = toPreset(googleProvider.label, googleProvider.endpoints[0]!, googleProvider, GOOGLE_KEY);
+const googlePreset = googleProvider?.protocol === 'openai' && googleProvider.endpoints[0]
+  ? toPreset(googleProvider.label, googleProvider.endpoints[0], googleProvider, GOOGLE_KEY)
+  : undefined;
 
 const otherPresets: AiPreset[] = PROVIDER_CATALOG.flatMap((p) => {
   if (p.key === GOOGLE_KEY) return [];
@@ -156,38 +170,57 @@ const otherPresets: AiPreset[] = PROVIDER_CATALOG.flatMap((p) => {
   return [toPreset(DISPLAY_NAME[p.key] ?? p.label, p.endpoints[0]!, p, p.key, p.endpoints)];
 });
 
-export const AI_PRESETS: readonly AiPreset[] = [googlePreset, ...otherPresets];
+export const AI_PRESETS: readonly AiPreset[] = googlePreset ? [googlePreset, ...otherPresets] : otherPresets;
 
-export function presetMatchesUrl(preset: AiPreset, url: string): boolean {
-  if (!url.trim()) return false;
-  const candidates = [url, ...(isLocalHostUrl(url) ? [url.replace(/host\.docker\.internal/i, '127.0.0.1')] : [])];
-  if (candidates.some((u) => sameEndpoint(preset.url, u) || sameEndpoint(preset.base, u))) {
-    return true;
-  }
-  if (preset.allEndpoints) {
-    return preset.allEndpoints.some((e) =>
-      candidates.some((u) => sameEndpoint(e.url, u) || sameEndpoint(e.baseUrl, u)),
-    );
-  }
-  return false;
+/** App-owned Docker aliases are display/settings conveniences, not wire scope. */
+function localCatalogMatch(url: string, protocol?: AiProtocol) {
+  if ((protocol && protocol !== 'openai') || !isLocalHostUrl(url)) return undefined;
+  const provider = findProvider('llm');
+  const candidate = url.trim().replace(/^(https?:\/\/)(?:host\.docker\.internal|localhost)(?=[:/]|$)/i,
+    (_host, scheme: string) => scheme + '127.0.0.1');
+  const endpoint = provider?.endpoints.find((ep) => isLocalHostUrl(ep.url)
+    && (sameEndpoint(ep.url, candidate) || sameEndpoint(ep.baseUrl, candidate)));
+  return provider && endpoint ? { provider, endpoint } : undefined;
 }
 
-export function visibleAiPresets(showHidden: boolean, currentUrl?: string): readonly AiPreset[] {
+function resolveCatalogMatch(url: string, protocol?: AiProtocol) {
+  const match = findCatalogEndpointMatch(url, protocol) ?? localCatalogMatch(url, protocol);
+  return match && isSupportedProtocol(match.provider.protocol) ? match : undefined;
+}
+
+export function presetMatchesUrl(preset: AiPreset, url: string, protocol?: AiProtocol): boolean {
+  if (protocol && preset.protocol !== protocol) return false;
+  const match = resolveCatalogMatch(url, preset.protocol);
+  if (!match) return false;
+  if (match.provider.key !== 'llm') return match.provider.key === preset.providerKey;
+  return match.endpoint !== undefined && sameEndpoint(match.endpoint.url, preset.url);
+}
+
+export function findMatchingPreset(url: string, protocol?: AiProtocol): AiPreset | undefined {
+  const match = resolveCatalogMatch(url, protocol);
+  if (!match) return undefined;
+  const { provider, endpoint } = match;
+  return AI_PRESETS.find((preset) => provider.key === 'llm'
+    ? endpoint !== undefined && sameEndpoint(endpoint.url, preset.url)
+    : provider.key === preset.providerKey);
+}
+
+export function visibleAiPresets(showHidden: boolean, currentUrl?: string, protocol?: AiProtocol): readonly AiPreset[] {
   if (showHidden) return AI_PRESETS;
-  return AI_PRESETS.filter((p) => !p.hidden || (currentUrl !== undefined && presetMatchesUrl(p, currentUrl)));
+  return AI_PRESETS.filter((p) => !p.hidden || (currentUrl !== undefined && presetMatchesUrl(p, currentUrl, protocol)));
 }
 
 export function commonAiPresets(
   showHidden: boolean,
   currentUrl: string | undefined,
-  _configuredUrls: readonly string[],
   limit = 14,
+  protocol?: AiProtocol,
 ): readonly AiPreset[] {
-  const all = visibleAiPresets(showHidden, currentUrl);
+  const all = visibleAiPresets(showHidden, currentUrl, protocol);
   // 按目录固定顺序取前 limit 个；当前服务商不在其中时追加到末尾（只加一个，不重排已有芯片）
   const head = all.slice(0, limit);
-  if (currentUrl && !head.some((p) => presetMatchesUrl(p, currentUrl))) {
-    const current = all.find((p) => presetMatchesUrl(p, currentUrl));
+  if (currentUrl && !head.some((p) => presetMatchesUrl(p, currentUrl, protocol))) {
+    const current = all.find((p) => presetMatchesUrl(p, currentUrl, protocol));
     if (current) head.push(current);
   }
   return head;
@@ -198,97 +231,48 @@ export interface AiModelOption {
   label: string;
 }
 
-const MODEL_SUGGESTIONS: Map<string, readonly AiModelOption[]> = (() => {
-  const map = new Map<string, readonly AiModelOption[]>();
-  const register = (urls: string[], provider: CatalogProvider) => {
-    const options = provider.models.map((m) => ({ value: m.id, label: m.name }));
-    if (options.length === 0) return;
-    for (const u of urls) {
-      const k = stripEndpointAction(u).toLowerCase();
-      if (!k) continue;
-      if (!map.has(k)) map.set(k, options);
-      const raw = normUrl(u).toLowerCase();
-      if (!map.has(raw)) map.set(raw, options);
-    }
-  };
-  for (const p of PROVIDER_CATALOG) {
-    if (!isSupportedProtocol(p.protocol)) continue;
-    for (const e of p.endpoints) register([e.url, e.baseUrl], p);
-  }
-  return map;
-})();
-
-export function modelSuggestionsFor(url: string): readonly AiModelOption[] {
-  const k1 = stripEndpointAction(url).toLowerCase();
-  const k2 = normUrl(url).toLowerCase();
-  return MODEL_SUGGESTIONS.get(k1) ?? MODEL_SUGGESTIONS.get(k2) ?? [];
+export function modelSuggestionsFor(url: string, protocol?: AiProtocol): readonly AiModelOption[] {
+  return resolveCatalogMatch(url, protocol)?.provider.models.map((m) => ({ value: m.id, label: m.name })) ?? [];
 }
 
 export function findCatalogProviderByUrl(url: string, protocol?: AiProtocol): CatalogProvider | undefined {
-  if (!url.trim()) return undefined;
-  const candidateUrls = [url, ...(isLocalHostUrl(url) ? [url.replace(/host\.docker\.internal/i, '127.0.0.1')] : [])];
-  for (const p of PROVIDER_CATALOG) {
-    if (!isSupportedProtocol(p.protocol)) continue;
-    if (protocol && p.protocol !== protocol) continue;
-    for (const e of p.endpoints) {
-      if (candidateUrls.some((u) => sameEndpoint(u, e.url) || sameEndpoint(u, e.baseUrl))) {
-        return p;
-      }
-    }
-  }
-  return undefined;
+  return resolveCatalogMatch(url, protocol)?.provider;
 }
 
-export function sessionHeaderFor(url: string, protocol?: AiProtocol): string | undefined {
-  return findCatalogProviderByUrl(url, protocol)?.sessionHeader;
+export function sessionHeaderFor(url: string, protocol: AiProtocol): string | undefined {
+  return findCatalogProviderByEndpoint(url, protocol)?.sessionHeader;
 }
 
-export function endpointResourcesFor(
-  url: string,
-  protocol?: AiProtocol,
-): { docs?: string; apiKeyUrl?: string; hasModels: boolean; keyOptional?: boolean } | undefined {
-  if (!url.trim()) return undefined;
-  const candidateUrls = [url, ...(isLocalHostUrl(url) ? [url.replace(/host\.docker\.internal/i, '127.0.0.1')] : [])];
-  for (const p of PROVIDER_CATALOG) {
-    if (!isSupportedProtocol(p.protocol)) continue;
-    if (protocol && p.protocol !== protocol) continue;
-    const ep = p.endpoints.find((e) =>
-      candidateUrls.some((u) => sameEndpoint(u, e.url) || sameEndpoint(u, e.baseUrl)),
-    );
-    if (ep) {
-      return {
-        docs: ep.docs ?? p.docs,
-        apiKeyUrl: p.apiKeyUrl,
-        hasModels: p.models.length > 0,
-        keyOptional: p.keyOptional,
-      };
-    }
-  }
-  return undefined;
+export function endpointResourcesFor(url: string, protocol?: AiProtocol) {
+  const match = resolveCatalogMatch(url, protocol);
+  if (!match) return undefined;
+  const { provider, endpoint } = match;
+  return {
+    docs: endpoint?.docs ?? provider.docs,
+    apiKeyUrl: provider.apiKeyUrl,
+    hasModels: provider.models.length > 0,
+    keyOptional: provider.keyOptional,
+  };
 }
 
 export function findEndpointByBase(
   endpoints: Record<string, AiEndpoint>,
-  target: { url: string; base?: string; allEndpoints?: readonly CatalogEndpoint[]; providerKey?: string },
+  target: { url: string; protocol?: AiProtocol; providerKey?: string },
 ): { id: string; rec: AiEndpoint } | undefined {
   if (target.providerKey && endpoints[target.providerKey]) {
     return { id: target.providerKey, rec: endpoints[target.providerKey]! };
   }
+  const preset = target.providerKey ? findMatchingPreset(target.url, target.protocol) : undefined;
   for (const [id, rec] of Object.entries(endpoints)) {
-    if (sameEndpoint(rec.baseUrl, target.url)) return { id, rec };
-    if (target.base && sameEndpoint(rec.baseUrl, target.base)) return { id, rec };
-    if (
-      target.allEndpoints?.some(
-        (e) => sameEndpoint(rec.baseUrl, e.url) || sameEndpoint(rec.baseUrl, e.baseUrl),
-      )
-    ) {
+    if (target.protocol && rec.protocol !== target.protocol) continue;
+    if (sameEndpoint(rec.baseUrl, target.url) || (preset && presetMatchesUrl(preset, rec.baseUrl, rec.protocol))) {
       return { id, rec };
     }
   }
   return undefined;
 }
 
-type ThinkingWire = CatalogModel['thinkingWire'];
+type ThinkingWire = NonNullable<CatalogModel['thinkingWire']>;
 
 export interface ThinkingSpec {
   supported: boolean;
@@ -302,106 +286,10 @@ export interface ThinkingSpec {
 }
 
 type WireLevel = Exclude<AiThinkingLevel, 'auto'>;
-const WIRE_LEVELS: readonly WireLevel[] = ['off', 'low', 'medium', 'high'];
+const WIRE_LEVELS = AI_THINKING_LEVELS.filter((level): level is WireLevel => level !== 'auto');
 
-function isWireLevel(v: string): v is WireLevel {
-  return v === 'off' || v === 'low' || v === 'medium' || v === 'high';
-}
-
-function wireHasRealOff(wire: ThinkingWire | undefined): boolean {
-  if (!wire?.off) return false;
-  if (wire.low && JSON.stringify(wire.off) === JSON.stringify(wire.low)) return false;
-  return true;
-}
-
-function cloneWire(obj: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!obj) return undefined;
-  return JSON.parse(JSON.stringify(obj)) as Record<string, unknown>;
-}
-
-function isBinaryWire(
-  canDisable: boolean,
-  levels: readonly AiThinkingLevel[],
-  wire: ThinkingWire | undefined,
-): boolean {
-  if (!canDisable || !wire) return false;
-  const nonOff = levels.filter((l): l is Exclude<WireLevel, 'off'> => l !== 'auto' && l !== 'off');
-  if (nonOff.length < 2) return false;
-  const first = wire[nonOff[0]!];
-  if (!first) return false;
-  const baseline = JSON.stringify(first);
-  return nonOff.every((l) => wire[l] !== undefined && JSON.stringify(wire[l]) === baseline);
-}
-
-/**
- * 后台结构化抽取/简报任务以低延迟、低 Token 消耗为优先：
- * 支持关闭时默认选 'off'；无法关闭时选最低可用档位（如 'low'）。
- */
-function pickBackgroundDefaultLevel(
-  levels: readonly AiThinkingLevel[],
-  canDisable: boolean,
-): AiThinkingLevel | undefined {
-  if (levels.length === 0) return undefined;
-  if (canDisable && levels.includes('off')) return 'off';
-  return levels.find((l) => l !== 'off' && l !== 'auto') ?? levels[0];
-}
-
-function buildCatalogSpec(
-  levels: readonly AiThinkingLevel[],
-  canDisable: boolean,
-  wire: ThinkingWire | undefined,
-  isCustomModel = false,
-): ThinkingSpec {
-  if (levels.length === 0) {
-    return {
-      supported: false,
-      isKnownCatalog: true,
-      isCustomModel,
-      binary: false,
-      canDisable: false,
-      levels: [],
-      defaultLevel: undefined,
-      wireFor: () => undefined,
-    };
-  }
-  const binary = isBinaryWire(canDisable, levels, wire);
-  const defaultLevel =
-    isCustomModel && levels.includes('auto')
-      ? 'auto'
-      : pickBackgroundDefaultLevel(levels, canDisable);
-  return {
-    supported: true,
-    isKnownCatalog: true,
-    isCustomModel,
-    binary,
-    canDisable,
-    levels,
-    defaultLevel,
-    wireFor: (level) => (!level || level === 'auto' ? undefined : cloneWire(wire?.[level])),
-  };
-}
-
-function genericSpec(): ThinkingSpec {
-  return {
-    supported: false,
-    isKnownCatalog: false,
-    isCustomModel: true,
-    binary: false,
-    canDisable: true,
-    levels: [],
-    defaultLevel: undefined,
-    wireFor: () => undefined,
-  };
-}
-
-function wireFromProviderRules(provider: CatalogProvider, model: string): ThinkingWire | undefined {
-  const trimmed = model.trim();
-  if (trimmed && provider.thinkingWireIf) {
-    for (const rule of provider.thinkingWireIf) {
-      if (new RegExp(rule.pattern, 'i').test(trimmed)) return rule.wire;
-    }
-  }
-  return provider.thinkingWire;
+function wireSkipsUpFrontThinking(wire: ThinkingWire): boolean {
+  return (wire.off?.thinking as { type?: unknown } | undefined)?.type === 'between_tools';
 }
 
 export function resolveThinkingSpec(
@@ -409,62 +297,47 @@ export function resolveThinkingSpec(
   model: string,
   protocol?: AiProtocol,
 ): ThinkingSpec {
-  const provider = findCatalogProviderByUrl(url, protocol);
-  if (!provider) return genericSpec();
+  const provider = findCatalogProviderByEndpoint(url, protocol);
+  const id = model.trim();
+  const isCustomModel = !provider?.models.some((m) => m.id === id);
+  const policy = findCatalogThinkingPolicy(provider, id, url);
+  const wire = policy?.thinkingWire;
+  if (!wire) return {
+    supported: false, isKnownCatalog: Boolean(provider), isCustomModel, binary: false,
+    canDisable: false, levels: [], defaultLevel: undefined, wireFor: () => undefined,
+  };
 
-  const trimmedModel = model.trim();
-  const sku = trimmedModel ? provider.models.find((m) => m.id === trimmedModel) : undefined;
-  if (sku) {
-    if (!sku.thinking && !sku.thinkingWire) {
-      return buildCatalogSpec([], false, undefined, false);
-    }
-    const wire = sku.thinkingWire;
-    if (sku.thinkingLevels && sku.thinkingLevels.length > 0) {
-      const levels = sku.thinkingLevels.filter(isWireLevel);
-      return buildCatalogSpec(levels, false, wire, false);
-    }
-    if (sku.effortLevels && sku.effortLevels.length > 0) {
-      const levels = ['off', ...sku.effortLevels.filter((x) => x !== 'off')].filter(isWireLevel);
-      return buildCatalogSpec(levels, true, wire, false);
-    }
-    const canDisable = wire ? wireHasRealOff(wire) : true;
-    const levels = WIRE_LEVELS.filter((k) => (!wire || wire[k] !== undefined) && (k !== 'off' || canDisable));
-    return buildCatalogSpec(levels, canDisable, wire, false);
-  }
-
-  const fallbackWire = wireFromProviderRules(provider, trimmedModel);
-  if (fallbackWire) {
-    const canDisable = wireHasRealOff(fallbackWire);
-    const wireLevels = WIRE_LEVELS.filter(
-      (k) => fallbackWire[k] !== undefined && (k !== 'off' || canDisable),
-    );
-    const levels: readonly AiThinkingLevel[] = wireLevels.length > 0 ? ['auto', ...wireLevels] : [];
-    return buildCatalogSpec(levels, canDisable, fallbackWire, true);
-  }
-
-  return genericSpec();
+  const eff = WIRE_LEVELS.filter((level) => level !== 'off' && wire[level] !== undefined);
+  const canDisable = Boolean(wire.off && !wireSkipsUpFrontThinking(wire)
+    && !eff.some((level) => catalogThinkingPayloadEquals(wire.off, wire[level])));
+  const selectable = (canDisable || wireSkipsUpFrontThinking(wire)) ? ['off', ...eff] as const : eff;
+  const levels: AiThinkingLevel[] = isCustomModel ? ['auto', ...selectable] : [...selectable];
+  return {
+    supported: levels.length > 0,
+    isKnownCatalog: true,
+    isCustomModel,
+    binary: eff.length === 1 && eff[0] === 'on',
+    canDisable,
+    levels,
+    defaultLevel: levels[0],
+    wireFor: (level) => {
+      if (!level || level === 'auto' || !wire[level]) return undefined;
+      return JSON.parse(JSON.stringify(wire[level])) as Record<string, unknown>;
+    },
+  };
 }
 
-function clampLevel(spec: ThinkingSpec, target: AiThinkingLevel): AiThinkingLevel {
-  if (target === 'auto') {
-    return spec.levels.includes('auto') ? 'auto' : (spec.defaultLevel ?? spec.levels[0]!);
-  }
-  if (spec.binary && target !== 'off') {
-    return spec.levels.includes('medium')
-      ? 'medium'
-      : (spec.levels.find((l) => l !== 'off' && l !== 'auto') ?? spec.levels[0]!);
-  }
+function clampLevel(spec: ThinkingSpec, target: AiThinkingLevel, legacyParams?: Record<string, unknown>): AiThinkingLevel {
   if (spec.levels.includes(target)) return target;
-  if (target === 'off') return spec.levels.find((l) => l !== 'auto') ?? spec.levels[0]!;
-  if (target === 'medium') {
-    return spec.levels.includes('low')
-      ? 'low'
-      : (spec.levels.find((l) => l !== 'auto') ?? spec.levels[0]!);
-  }
-  if (target === 'low') {
-    return spec.levels.find((l) => l !== 'off' && l !== 'auto') ?? spec.levels[0]!;
-  }
-  return spec.levels[spec.levels.length - 1]!;
+
+  // Older two-state controls persisted the On value as medium.
+  if (spec.binary && target !== 'auto' && target !== 'off') return 'on';
+
+  // Older settings persisted a derived request object. Use it only to identify
+  // an exact currently allowed option; never send that stored object itself.
+  const matchingLevel = target !== 'auto' && legacyParams &&
+    spec.levels.find((level) => catalogThinkingPayloadEquals(spec.wireFor(level), legacyParams));
+  return matchingLevel || spec.defaultLevel || 'auto';
 }
 
 export function reconcileThinking(
@@ -473,30 +346,34 @@ export function reconcileThinking(
   current: AiThinkingLevel | undefined,
   initDefault = true,
   protocol?: AiProtocol,
+  legacyParams?: Record<string, unknown>,
 ): { thinking?: AiThinkingLevel; thinkingParams?: Record<string, unknown> } {
   const spec = resolveThinkingSpec(url, model, protocol);
-  if (!spec.supported || spec.levels.length === 0) return {};
+  if (!spec.supported) return {};
   const target = current ?? (initDefault ? spec.defaultLevel : undefined);
   if (!target) return {};
-  const level = clampLevel(spec, target);
+  const level = clampLevel(spec, target, legacyParams);
   const params = spec.wireFor(level);
-  return {
-    thinking: level,
-    ...(params ? { thinkingParams: params } : {}),
-  };
+  return { thinking: level, ...(params ? { thinkingParams: params } : {}) };
+}
+
+export function defaultAiPreset(): AiPreset | undefined {
+  return googlePreset ?? otherPresets.find((p) => !p.hidden);
 }
 
 export function createDefaultAiConfigStore(): AiConfigStore {
+  const preset = defaultAiPreset();
+  if (!preset) return { activeProviderId: '', showCodingPlans: false, endpoints: {} };
   return {
-    activeProviderId: googlePreset.providerKey,
+    activeProviderId: preset.providerKey,
     showCodingPlans: false,
     endpoints: {
-      [googlePreset.providerKey]: {
-        protocol: googlePreset.protocol,
-        baseUrl: googlePreset.base,
+      [preset.providerKey]: {
+        protocol: preset.protocol,
+        baseUrl: preset.base,
         apiKey: '',
-        model: googlePreset.model,
-        ...reconcileThinking(googlePreset.url, googlePreset.model, undefined, true, googlePreset.protocol),
+        model: preset.model,
+        ...reconcileThinking(preset.url, preset.model, undefined, true, preset.protocol),
       },
     },
   };

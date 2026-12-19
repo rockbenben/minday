@@ -64,9 +64,13 @@ const PRESET_GROUPS: readonly AiPresetGroup[] = ['cloud', 'aggregator', 'local',
 const THINKING_LABEL: Record<AiThinkingLevel, string> = {
   auto: '自动',
   off: '关闭',
+  on: '开启',
+  minimal: '极低',
   low: '低',
   medium: '中',
   high: '高',
+  xhigh: '超高',
+  max: '最高',
 };
 
 function originOf(url: string): string {
@@ -108,16 +112,16 @@ export function AiSettingsSection({
     model: '',
   };
 
-  const allVisible = visibleAiPresets(draft.showCodingPlans, rec.baseUrl || undefined);
+  const allVisible = visibleAiPresets(draft.showCodingPlans, rec.baseUrl || undefined, rec.protocol);
   const shownPresets = showAllChips
     ? allVisible
-    : commonAiPresets(draft.showCodingPlans, rec.baseUrl || undefined, [], 8);
+    : commonAiPresets(draft.showCodingPlans, rec.baseUrl || undefined, 8, rec.protocol);
 
   const activePreset = rec.baseUrl
-    ? allVisible.find((p) => presetMatchesUrl(p, rec.baseUrl))
+    ? allVisible.find((p) => presetMatchesUrl(p, rec.baseUrl, rec.protocol))
     : undefined;
   const resources = endpointResourcesFor(rec.baseUrl, rec.protocol);
-  const modelOptions = modelSuggestionsFor(rec.baseUrl);
+  const modelOptions = modelSuggestionsFor(rec.baseUrl, rec.protocol);
   const thinkingSpec = resolveThinkingSpec(rec.baseUrl, rec.model, rec.protocol);
 
   const updateCurrentEndpoint = (nextEndpoint: AiEndpoint) => {
@@ -169,11 +173,11 @@ export function AiSettingsSection({
   const handleBaseUrlChange = (val: string) => {
     const trimmed = val;
     const matchedPreset = trimmed.trim()
-      ? allVisible.find((p) => presetMatchesUrl(p, trimmed))
+      ? allVisible.find((p) => presetMatchesUrl(p, trimmed, rec.protocol))
       : undefined;
 
     if (!matchedPreset) {
-      const hit = findEndpointByBase(draft.endpoints, { url: trimmed, base: trimmed });
+      const hit = findEndpointByBase(draft.endpoints, { url: trimmed, protocol: rec.protocol });
       if (hit && hit.id !== draft.activeProviderId) {
         onChange({ ...draft, activeProviderId: hit.id });
         setTestResult(null);
@@ -282,7 +286,7 @@ export function AiSettingsSection({
 
   const isCustomActive =
     draft.activeProviderId.startsWith('custom:') &&
-    !AI_PRESETS.some((p) => presetMatchesUrl(p, rec.baseUrl));
+    !AI_PRESETS.some((p) => presetMatchesUrl(p, rec.baseUrl, rec.protocol));
 
   return (
     <div className="space-y-4">
@@ -338,7 +342,7 @@ export function AiSettingsSection({
       {/* 固定顺序的服务商芯片：点击不重排、不跳动 */}
       <div className="flex flex-wrap items-center gap-1.5">
         {shownPresets.map((p) => {
-          const isPicked = Boolean(rec.baseUrl && presetMatchesUrl(p, rec.baseUrl));
+          const isPicked = Boolean(rec.baseUrl && presetMatchesUrl(p, rec.baseUrl, rec.protocol));
           const hasStored = Boolean(findEndpointByBase(draft.endpoints, p)?.rec.apiKey);
           return (
             <Tag.CheckableTag
@@ -493,24 +497,13 @@ export function AiSettingsSection({
         )}
 
         {thinkingSpec.supported && thinkingSpec.levels.length > 0 && (() => {
-          const thinkingOptions = thinkingSpec.binary
-            ? thinkingSpec.levels.reduce<Array<{ label: string; value: AiThinkingLevel }>>((acc, l) => {
-                if (l === 'auto' || l === 'off') {
-                  acc.push({ label: THINKING_LABEL[l], value: l });
-                } else if (!acc.some((o) => o.value === 'medium')) {
-                  acc.push({ label: '开启', value: 'medium' });
-                }
-                return acc;
-              }, [])
-            : thinkingSpec.levels.map((l) => ({
-                label: THINKING_LABEL[l],
-                value: l,
-              }));
-          const rawThinking = rec.thinking ?? thinkingSpec.defaultLevel;
-          const selectedThinking =
-            thinkingSpec.binary && rawThinking && rawThinking !== 'auto' && rawThinking !== 'off'
-              ? 'medium'
-              : rawThinking;
+          const thinkingOptions = thinkingSpec.levels.map((l) => ({
+            label: l === 'off' && !thinkingSpec.canDisable ? '最低' : THINKING_LABEL[l],
+            value: l,
+          }));
+          const selectedThinking = reconcileThinking(
+            rec.baseUrl, rec.model, rec.thinking, true, rec.protocol, rec.thinkingParams,
+          ).thinking;
           return (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2">
               <div>

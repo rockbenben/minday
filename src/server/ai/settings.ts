@@ -1,12 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  AI_PRESETS,
   createDefaultAiConfigStore,
   findCatalogProviderByUrl,
   isPrivateOrLocalUrl,
-  presetMatchesUrl,
+  findMatchingPreset,
+  sameEndpoint,
   reconcileThinking,
 } from '../../shared/aiCatalog.js';
+import { AI_THINKING_LEVELS } from '../../shared/types.js';
 import type {
   AiConfigSource,
   AiConfigStore,
@@ -125,20 +126,15 @@ export function getSystemAiSummary(db: DatabaseSync): SystemAiSummary {
   if (!ep || !ep.baseUrl.trim()) {
     return { configured: false, providerLabel: '', model: '' };
   }
-  const epOrigin = originOf(ep.baseUrl);
-  const preset =
-    AI_PRESETS.find((p) => presetMatchesUrl(p, ep.baseUrl)) ??
-    (epOrigin
-      ? AI_PRESETS.find(
-          (p) =>
-            originOf(p.base) === epOrigin ||
-            Boolean(p.allEndpoints?.some((e) => originOf(e.baseUrl) === epOrigin)),
-        )
-      : undefined);
+  const preset = findMatchingPreset(ep.baseUrl, ep.protocol);
   const catalogProvider = findCatalogProviderByUrl(ep.baseUrl, ep.protocol);
+  // Older installations persisted this spelling; keep the dashboard name only.
+  // It is not a catalog wire/entitlement alias.
+  const legacyLabel = ep.protocol === 'openai' && sameEndpoint(ep.baseUrl, 'https://api.deepseek.com/v1')
+    ? 'DeepSeek' : undefined;
   return {
     configured,
-    providerLabel: preset?.label ?? catalogProvider?.label ?? '自定义服务商',
+    providerLabel: preset?.label ?? catalogProvider?.label ?? legacyLabel ?? '自定义服务商',
     model: ep.model.trim(),
   };
 }
@@ -217,7 +213,7 @@ export function maskAiConfigForClient(cfg: AiConfigStore): AiConfigStore {
   };
 }
 
-const VALID_THINKING_LEVELS = new Set<AiThinkingLevel>(['auto', 'off', 'low', 'medium', 'high']);
+const VALID_THINKING_LEVELS = new Set<AiThinkingLevel>(AI_THINKING_LEVELS);
 
 export function mergeEndpoint(incoming: AiEndpoint, stored: AiEndpoint | undefined): AiEndpoint {
   const baseUrl = typeof incoming.baseUrl === 'string' ? incoming.baseUrl.trim() : '';
@@ -233,7 +229,9 @@ export function mergeEndpoint(incoming: AiEndpoint, stored: AiEndpoint | undefin
     typeof incoming.thinking === 'string' && VALID_THINKING_LEVELS.has(incoming.thinking)
       ? incoming.thinking
       : undefined;
-  const reconciled = reconcileThinking(baseUrl, model, thinking, true, protocol);
+  const legacyParams = stored?.protocol === protocol && stored.baseUrl.trim() === baseUrl && stored.model.trim() === model
+    ? stored.thinkingParams : undefined;
+  const reconciled = reconcileThinking(baseUrl, model, thinking, true, protocol, legacyParams);
 
   return {
     protocol,

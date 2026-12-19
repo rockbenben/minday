@@ -5,6 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   AI_PRESETS,
   createDefaultAiConfigStore,
+  customEndpointId,
+  defaultAiPreset,
+  findMatchingPreset,
   reconcileThinking,
 } from '../shared/aiCatalog.js';
 import type { AiConfigStore, ExternalAgentConfig, PushConfig } from '../shared/types.js';
@@ -402,17 +405,18 @@ function seedAiConfigFromEnv(env: NodeJS.ProcessEnv): AiConfigStore {
           (p) => p.providerKey === providerHint || p.label.toLowerCase() === providerHint.toLowerCase(),
         )
       : undefined) ??
-    (baseUrlEnv ? AI_PRESETS.find((p) => p.base === baseUrlEnv || p.url === baseUrlEnv) : undefined) ??
-    AI_PRESETS[0]!;
+    (baseUrlEnv ? findMatchingPreset(baseUrlEnv) : undefined) ??
+    defaultAiPreset();
 
-  const targetId = preset.providerKey;
-  const targetUrl = baseUrlEnv || preset.base;
-  const targetModel = modelEnv || preset.model;
-  const targetProtocol = preset.protocol;
+  const targetUrl = baseUrlEnv || preset?.base;
+  if (!targetUrl) return base;
+  const targetId = preset?.providerKey ?? customEndpointId(targetUrl);
+  const targetModel = modelEnv || preset?.model || '';
+  const targetProtocol = preset?.protocol ?? 'openai';
 
   return {
     activeProviderId: targetId,
-    showCodingPlans: Boolean(preset.hidden),
+    showCodingPlans: Boolean(preset?.hidden),
     endpoints: {
       ...base.endpoints,
       [targetId]: {

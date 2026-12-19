@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { callLlm, testAiConnection } from '../src/server/ai/protocols.js';
 import type { AiEndpoint } from '../src/shared/types.js';
+import { getSystemActiveAiEndpoint } from '../src/server/ai/settings.js';
+import { openDb, setSetting, getSetting } from '../src/server/db.js';
 
 function mockAnthropicFetch(reply = '好') {
   return vi.fn(async () =>
@@ -11,8 +13,27 @@ function mockAnthropicFetch(reply = '好') {
   );
 }
 
+describe('OpenRouter Gemini model pass-through', () => {
+  it.each([
+    ['google/gemini-helium', 'off', { effort: 'minimal' }],
+    ['google/gemini-helium', 'low', { effort: 'low' }],
+    ['google/gemini-4-hydrogen', 'auto', undefined],
+  ] as const)('sends %s unchanged at %s', async (model, thinking, reasoning) => {
+    const fetchFn = vi.fn(async (_url: URL | RequestInfo, _init?: RequestInit) =>
+      Response.json({ choices: [{ message: { content: 'ok' } }] }),
+    );
+    await expect(callLlm({
+      protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'test-key', model, thinking,
+    }, [{ role: 'user', content: 'hi' }], { fetchFn })).resolves.toBe('ok');
+    const body = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body));
+    expect(body.model).toBe(model);
+    expect(body.reasoning).toEqual(reasoning);
+  });
+});
+
 describe('Anthropic thinking max_tokens handling', () => {
-  it('raises max_tokens above budget_tokens when budget-based Claude thinking is enabled', async () => {
+  it('does not replay removed budget fields from historically stored Claude settings', async () => {
     const fetchMock = mockAnthropicFetch('ok');
     const endpoint: AiEndpoint = {
       protocol: 'anthropic',
@@ -20,15 +41,16 @@ describe('Anthropic thinking max_tokens handling', () => {
       apiKey: 'sk-ant-test',
       model: 'claude-sonnet-4-6',
       thinking: 'high',
+      thinkingParams: { thinking: { type: 'enabled', budget_tokens: 12000 } },
     };
     const res = await callLlm(endpoint, [{ role: 'user', content: 'hi' }], {
       fetchFn: fetchMock as unknown as typeof fetch,
     });
     expect(res).toBe('ok');
     const body = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
-    expect(body.thinking).toEqual({ type: 'enabled', budget_tokens: 12000 });
-    expect(body.max_tokens).toBe(16384);
-    expect(body.max_tokens).toBeGreaterThan(body.thinking.budget_tokens);
+    expect(body.model).toBe('claude-sonnet-4-6');
+    expect(body.thinking).toBeUndefined();
+    expect(body.max_tokens).toBe(4096);
   });
 
   it('raises max_tokens on testAiConnection for always-on Claude models even when thinking is off', async () => {
@@ -125,6 +147,54 @@ describe('OpenCode Go sessionHeader handling', () => {
     expect(headersAt(2)['x-opencode-session']).toBe('sess-explicit-1');
     expect(headersAt(3)['x-opencode-session']).toBeUndefined();
     expect(headersAt(3)['user-agent']).toBe('minday/1.0');
+  });
+});
+
+describe('persisted provider configuration after catalog upgrade', () => {
+  it.each([
+    ['https://opencode.ai/zen/go/v1', 'https://opencode.ai/zen/go/v1/chat/completions', true],
+    ['https://opencode.ai/inference/go/openai/v1', 'https://opencode.ai/inference/go/openai/v1/chat/completions', true],
+    ['https://opencode.ai/zen/v1', 'https://opencode.ai/zen/v1/chat/completions', false],
+  ])('preserves the saved Go/Console address and selects the matching session contract: %s', async (saved, target, sendsSession) => {
+    const db = openDb(':memory:');
+    try {
+      const model = 'deepseek-v4.1-flash';
+      const inputJson = JSON.stringify({
+        activeProviderId: 'saved-provider', endpoints: { 'saved-provider': {
+          protocol: 'openai', baseUrl: saved, apiKey: 'test-key',
+          model, thinking: 'max', thinkingParams: { thinking: { type: 'disabled' } },
+        } },
+      });
+      setSetting(db, 'ai_config', inputJson);
+      const fetchFn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+        Response.json({ choices: [{ message: { content: 'ok' } }] }),
+      );
+      await expect(callLlm(getSystemActiveAiEndpoint(db)!, [{ role: 'user', content: 'hi' }],
+        { fetchFn, sessionId: 'existing-session' })).resolves.toBe('ok');
+      const [url, init] = fetchFn.mock.calls[0]!;
+      expect(url).toBe(target);
+      expect(new Headers(init?.headers).get('x-opencode-session')).toBe(sendsSession ? 'existing-session' : null);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key');
+      const body = JSON.parse(String(init?.body));
+      expect(body).toMatchObject({ model, reasoning_effort: 'max' });
+      expect(body).not.toHaveProperty('thinking');
+      expect(getSetting(db, 'ai_config')).toBe(inputJson);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps an explicit custom gateway request free of catalog-derived or stale reasoning parameters', async () => {
+    const fetchFn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ choices: [{ message: { content: 'ok' } }] }),
+    );
+    await expect(callLlm({
+      protocol: 'openai', baseUrl: 'https://proxy.invalid/v1', apiKey: 'test-key',
+      model: 'gpt-6-luna', thinking: 'off', thinkingParams: { reasoning_effort: 'none' },
+    }, [{ role: 'user', content: 'hi' }], { fetchFn })).resolves.toBe('ok');
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe('https://proxy.invalid/v1/chat/completions');
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty('reasoning_effort');
   });
 });
 
