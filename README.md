@@ -50,7 +50,11 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
 > [!IMPORTANT]
-> 备份：先执行 `docker compose stop`，再导出数据库文件（命名卷部署可执行 `docker compose cp minday:/app/data/app.db ./app.db.bak`，宿主机目录挂载直接复制对应目录下的 `app.db`；升级镜像不会动数据）。容器运行时直接拷 `app.db` 会漏掉 `app.db-wal` 里尚未落库的写入。模型配置与 API Key 也存在这个文件里，备份请妥善保管。
+> **备份整个数据目录。** 运行 `docker compose stop minday` 并确认容器已停止。命名卷可用 `docker compose cp minday:/app/data ./minday-backup` 复制整个目录到一个尚不存在的备份路径；宿主机目录挂载则复制整个挂载目录。复制完成后可用 `docker compose start minday` 恢复服务。
+>
+> 若停机超时被强制结束，近期已提交的笔记可能仍在 `app.db-wal`。保留它与主库，不要只复制 `app.db`；如需单文件备份，请使用 SQLite 的一致性备份功能。备份含模型配置、API Key 和令牌，请限制访问。
+>
+> 把备份复制到独立测试卷后再验证恢复，不覆盖现用数据。确认备份前刚保存的一条笔记能读出；只通过数据库完整性检查不代表没有漏掉近期笔记。
 
 ## 配置 AI（二选一）
 
